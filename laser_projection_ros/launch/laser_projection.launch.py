@@ -18,7 +18,7 @@ ARGS = {
     "helios_library": "/home/agx/helios_dac/sdk/cpp/shared_library/libHeliosDacAPI.so.timeoutfix",
     "scan_rate": "20000",
     "point_spacing": "0.01",
-    "robot_width": "0.50",
+    "robot_width": "0.45",
     "render_rate_hz": "0",       # 0 = draw once per /plan (original behaviour)
     "stream_frames": "false",    # true needs render_rate_hz > 0
 }

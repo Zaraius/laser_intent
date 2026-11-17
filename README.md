@@ -183,3 +183,13 @@ ros2 launch scout_base scout_base.launch.py     is_scout_mini:=true is_omni_whee
 
 ros2 topic pub --once /plan nav_msgs/msg/Path \
   "{header: {frame_id: base_link}, poses: [{pose: {position: {x: 1.0, y: -0.3}, orientation: {w: 1.0}}}, {pose: {position: {x: 1.0, y: 0.3}, orientation: {w: 1.0}}}]}"
+
+
+# Terminal 1
+ros2 launch laser_projection_ros laser_projection.launch.py
+# Expect: "Using four-corner calibration..." and "Laser backend initialized (helios)"
+
+# Terminal 2
+ros2 topic pub --once /plan nav_msgs/msg/Path "{header: {frame_id: base_link}, poses: [{pose: {position: {x: 1.0, y: -0.3}, orientation: {w: 1.0}}}, {pose: {position: {x: 1.0, y: 0.3}, orientation: {w: 1.0}}}]}"
+
+ros2 topic pub --once /laser_command std_msgs/msg/String "{data: 'raw 0 -0.6'}"
