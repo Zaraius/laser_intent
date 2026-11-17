@@ -21,6 +21,10 @@ ARGS = {
     "robot_width": "0.45",
     "render_rate_hz": "0",       # 0 = draw once per /plan (original behaviour)
     "stream_frames": "false",    # true needs render_rate_hz > 0
+    # Experimental intent indicators
+    "path_style": "rails",       # rails | chevrons | none
+    "turn_arrow": "false",       # curved arrow when the path turns > turn_threshold_deg
+    "stop_line": "false",        # bar across the goal once it is within stop_line_range
 }
 
 

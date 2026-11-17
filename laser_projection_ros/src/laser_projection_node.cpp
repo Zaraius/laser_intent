@@ -1,4 +1,5 @@
 #include "laser_projection_core/backends.hpp"
+#include "laser_projection_core/indicators.hpp"
 #include "laser_projection_core/projector.hpp"
 #include "laser_projection_core/streaming_backend.hpp"
 #include "laser_projection_core/svg.hpp"
@@ -56,6 +57,23 @@ public:
     declare_parameter("svg_point_spacing", 0.05);
     declare_parameter("svg_max_points", 500000);
     arrows_ = declare_parameter("arrows", false);
+    // Experimental intent indicators (shapes in base_link metres; see indicators.hpp).
+    path_style_ = declare_parameter("path_style", std::string("rails"));
+    if (path_style_ != "rails" && path_style_ != "chevrons" && path_style_ != "none")
+      throw std::invalid_argument("path_style must be rails, chevrons or none");
+    turn_arrow_ = declare_parameter("turn_arrow", false);
+    turn_lookahead_ = declare_number("turn_lookahead", 1.0);
+    turn_threshold_ = declare_number("turn_threshold_deg", 30.0) * M_PI / 180.0;
+    turn_style_.start_x = declare_number("turn_arrow_x", turn_style_.start_x);
+    turn_style_.radius = declare_number("turn_arrow_radius", turn_style_.radius);
+    stop_line_ = declare_parameter("stop_line", false);
+    stop_line_range_ = declare_number("stop_line_range", 2.5);
+    chevron_spacing_ = declare_number("chevron_spacing", 0.35);
+    chevron_size_ = declare_number("chevron_size", 0.15);
+    chevron_speed_ = declare_number("chevron_speed", 0.4);
+    if (!(turn_lookahead_ > 0.0) || !(turn_threshold_ > 0.0) || !(turn_style_.radius > 0.0) ||
+        !(chevron_spacing_ > 0.0) || !(chevron_size_ > 0.0))
+      throw std::invalid_argument("indicator sizes, turn_lookahead and turn_threshold_deg must be positive");
     scan_rate_ = declare_number("scan_rate", 20000.0);
     // Upper bound for your galvo; the Wonsong 20k is rated ~20 kpps at the ILDA 8 deg test.
     const double max_scan_rate = declare_number("max_scan_rate", 30000.0);
@@ -352,14 +370,15 @@ private:
       tf2::doTransform(pose.pose.position, point, transform);
       path.push_back({point.x, point.y, point.z});
     }
+    const auto shapes = build_indicators(laser_projection::trim_to_closest(path));
     laser_projection::PathOptions options;
     options.color = {static_cast<unsigned char>(color_r_),
                      static_cast<unsigned char>(color_g_),
                      static_cast<unsigned char>(color_b_)};
     options.point_spacing = point_spacing_;
     options.arrows = arrows_;
-    options.robot_width = robot_width_;
-    if (!projector_->show_path(path, options, scan_rate_))
+    options.robot_width = 0.0;  // rails are already part of `shapes`
+    if (!projector_->show_paths(shapes, options, scan_rate_))
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                            "Path of %zu poses not drawn (outside calibrated area, or "
                            "backend error); laser blacked out", path.size());
@@ -368,14 +387,43 @@ private:
     marker.header.frame_id = projection_frame_;
     marker.header.stamp = now();
     marker.ns = "laser_projection";
-    marker.type = visualization_msgs::msg::Marker::LINE_STRIP;
+    // What the laser is asked to draw, before clipping to the calibrated area.
+    marker.type = visualization_msgs::msg::Marker::LINE_LIST;
     marker.action = visualization_msgs::msg::Marker::ADD;
-    marker.scale.x = 0.03;
+    marker.scale.x = 0.02;
     marker.color.g = 1.0;
     marker.color.a = 1.0;
-    for (const auto& point : path)
-      marker.points.push_back(geometry_msgs::msg::Point().set__x(point.x).set__y(point.y));
+    for (const auto& shape : shapes)
+      for (std::size_t i = 1; i < shape.size(); ++i)
+        for (const auto& point : {shape[i - 1], shape[i]})
+          marker.points.push_back(geometry_msgs::msg::Point().set__x(point.x).set__y(point.y));
     marker_pub_->publish(marker);
+  }
+
+  // Path (already trimmed to start at the robot) -> shapes in base_link metres.
+  std::vector<laser_projection::Polyline> build_indicators(
+      const laser_projection::Polyline& path) {
+    std::vector<laser_projection::Polyline> shapes;
+    if (path_style_ == "rails") {
+      shapes = laser_projection::rails(path, robot_width_);
+    } else if (path_style_ == "chevrons") {
+      const double t = std::chrono::duration<double>(
+          std::chrono::steady_clock::now().time_since_epoch()).count();
+      shapes = laser_projection::chevrons(path, chevron_spacing_, chevron_size_,
+                                          std::fmod(t * chevron_speed_, chevron_spacing_), 3.0);
+    }
+    if (turn_arrow_) {
+      // Hysteresis: appear above the threshold, disappear below 60% of it (no flicker).
+      const auto heading = laser_projection::heading_ahead(path, turn_lookahead_);
+      const double turn = heading.value_or(0.0);
+      turn_shown_ = std::abs(turn) > (turn_shown_ ? 0.6 : 1.0) * turn_threshold_;
+      if (turn_shown_)
+        for (auto& shape : laser_projection::turn_arrow(turn, turn_style_))
+          shapes.push_back(std::move(shape));
+    }
+    if (stop_line_ && path.size() > 1 && laser_projection::path_length(path) <= stop_line_range_)
+      shapes.push_back(laser_projection::stop_line(path, std::max(robot_width_, 0.3)));
+    return shapes;
   }
 
   std::string path_topic_;
@@ -389,6 +437,17 @@ private:
   double point_spacing_{0.05};
   double robot_width_{};
   bool arrows_{false};
+  std::string path_style_{"rails"};
+  bool turn_arrow_{false};
+  bool turn_shown_{false};
+  double turn_lookahead_{1.0};
+  double turn_threshold_{0.5};
+  laser_projection::TurnArrowStyle turn_style_;
+  bool stop_line_{false};
+  double stop_line_range_{2.5};
+  double chevron_spacing_{0.35};
+  double chevron_size_{0.15};
+  double chevron_speed_{0.4};
   double render_rate_hz_{};
   double path_timeout_{3.0};
   double tf_max_age_{0.5};

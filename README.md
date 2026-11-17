@@ -52,6 +52,20 @@ Helios = SDK `Stop()` (firmware blanks colours and centres XY) + shutter closed.
 Frames over 4095 points or scan rates outside [7, 65535] are rejected instead of
 being silently resampled by the SDK.
 
+## Intent indicators (experimental)
+
+Shapes are built in `base_link` metres (`laser_projection_core/indicators.hpp`) and
+drawn through the calibration; `~/debug_path` in RViz shows exactly what is drawn.
+
+| Parameter | Default | Effect |
+|---|---|---|
+| `path_style` | `rails` | `rails` (robot width), `chevrons` (">" flowing along the path at `chevron_speed`), `none` |
+| `turn_arrow` | `false` | Curved arrow ahead of the robot when the path heading `turn_lookahead` (1.0 m) ahead differs by more than `turn_threshold_deg` (30); sweep follows the turn up to a U-turn. `turn_arrow_x`, `turn_arrow_radius` size it. |
+| `stop_line` | `false` | Bar across the goal once it is within `stop_line_range` (2.5 m) |
+
+Chevrons animate only with `render_rate_hz > 0`. The turn arrow's default size fits
+inside the measured calibration area (checked by a unit test).
+
 ## Commands on `/laser_command`
 
 `raw <x> <y>` (dot at mirror coords in [-1,1]), `svg <file>` (see below), `clear`.
