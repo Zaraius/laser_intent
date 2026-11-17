@@ -29,7 +29,10 @@ private:
 
 class HeliosBackend final : public LaserBackend {
 public:
-  explicit HeliosBackend(std::string library_path);
+  // single_mode: the DAC plays each frame once and blanks if no next frame arrives
+  // (HELIOS_FLAGS_SINGLE_MODE). Only use with a caller that streams continuously
+  // (StreamingBackend); otherwise each frame flashes once and goes dark.
+  explicit HeliosBackend(std::string library_path, bool single_mode = false);
   ~HeliosBackend() override;  // blacks out, then closes the DAC
   HeliosBackend(const HeliosBackend&) = delete;
   HeliosBackend& operator=(const HeliosBackend&) = delete;
@@ -38,6 +41,7 @@ public:
   bool blackout() override;
 private:
   std::string library_path_;
+  std::uint8_t flags_{0};
   void* library_{nullptr};
   int device_{0};
   using OpenDevices = int (*)();

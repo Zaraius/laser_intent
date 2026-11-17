@@ -9,7 +9,8 @@
 
 namespace laser_projection {
 
-HeliosBackend::HeliosBackend(std::string library_path) : library_path_(std::move(library_path)) {}
+HeliosBackend::HeliosBackend(std::string library_path, bool single_mode)
+    : library_path_(std::move(library_path)), flags_(single_mode ? 1u << 1 : 0u) {}
 
 HeliosBackend::~HeliosBackend() {
   if (initialized_) {
@@ -113,7 +114,7 @@ bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double sca
     }
   }
   const int result = write_frame_high_resolution_(
-      static_cast<unsigned int>(device_), static_cast<int>(scan_rate), 0,
+      static_cast<unsigned int>(device_), static_cast<int>(scan_rate), flags_,
       frame.data(), static_cast<int>(frame.size()));
   if (result != 1) {
     std::fprintf(stderr,

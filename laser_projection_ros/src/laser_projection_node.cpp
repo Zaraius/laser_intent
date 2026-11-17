@@ -1,5 +1,6 @@
 #include "laser_projection_core/backends.hpp"
 #include "laser_projection_core/projector.hpp"
+#include "laser_projection_core/streaming_backend.hpp"
 #include "laser_projection_core/svg.hpp"
 #include <algorithm>
 #include <chrono>
@@ -108,14 +109,31 @@ public:
                   "only 'raw', 'svg' and 'clear' commands will draw. Load "
                   "calibration.yaml with --params-file.");
     }
+    // stream_frames: a background thread re-sends the current frame and blanks if it
+    // is not refreshed; Helios then plays each frame once, so the DAC also goes dark
+    // by itself if this process dies. Needs render_rate_hz > 0 to refresh frames.
+    const bool stream_frames = declare_parameter("stream_frames", false);
+    if (stream_frames && !continuous())
+      throw std::invalid_argument("stream_frames:=true requires render_rate_hz > 0");
     std::shared_ptr<laser_projection::LaserBackend> backend;
     if (backend_name_ == "helios")
       backend = std::make_shared<laser_projection::HeliosBackend>(
-          declare_parameter("helios_library", std::string("libHeliosDacAPI.so")));
+          declare_parameter("helios_library", std::string("libHeliosDacAPI.so")),
+          stream_frames);
     else
       backend = std::make_shared<laser_projection::UdpBackend>(
           declare_parameter("udp_host", std::string("127.0.0.1")),
           declare_parameter("udp_port", 2345));
+    if (stream_frames) {
+      // A frame stays valid for 3 render periods (min 100 ms) without a refresh.
+      const auto hold = std::chrono::milliseconds(
+          std::max(100, static_cast<int>(3000.0 / render_rate_hz_)));
+      streaming_ = std::make_shared<laser_projection::StreamingBackend>(backend, hold);
+      backend = streaming_;
+      RCLCPP_INFO(get_logger(), "Streaming frames (hold %ld ms)%s",
+                  static_cast<long>(hold.count()),
+                  backend_name_ == "helios" ? " with Helios single-play mode" : "");
+    }
     projector_ = std::make_unique<laser_projection::Projector>(
         backend, std::move(surface_calibration));
     if (!projector_->initialize()) {
@@ -128,6 +146,7 @@ public:
         [this](const nav_msgs::msg::Path::SharedPtr message) {
           last_path_received_ = std::chrono::steady_clock::now();
           last_path_ = message;
+          raw_active_ = false;
           render_path(*message, continuous());
         });
     color_sub_ = create_subscription<std_msgs::msg::ColorRGBA>(
@@ -150,7 +169,10 @@ public:
     if (continuous())
       render_timer_ = create_wall_timer(
           std::chrono::duration<double>(1.0 / render_rate_hz_), [this]() {
-            if (last_path_ && path_is_fresh()) render_path(*last_path_, true);
+            if (last_path_ && path_is_fresh())
+              render_path(*last_path_, true);
+            else if (raw_active_ && streaming_)
+              streaming_->keep_alive();  // raw/svg drawings stay up until the clear command
           });
     path_timeout_timer_ = create_wall_timer(std::chrono::milliseconds(250), [this]() {
       if (!last_path_ || path_is_fresh()) return;
@@ -223,12 +245,14 @@ private:
         for (const auto& warning : rendered.warnings)
           RCLCPP_WARN(get_logger(), "SVG %s: %s", svg_path.c_str(), warning.c_str());
         last_path_.reset();
+        raw_active_ = false;
         if (!projector_->show_raw_frame(rendered.points, scan_rate_)) {
           RCLCPP_ERROR(get_logger(),
                        "Failed to send SVG '%s'; check backend initialization, frame size, and device readiness",
                        svg_path.c_str());
           return;
         }
+        raw_active_ = true;
         RCLCPP_INFO(get_logger(), "Displayed SVG '%s' (%zu laser points)",
                     svg_path.c_str(), rendered.points.size());
       } catch (const std::exception& error) {
@@ -244,6 +268,7 @@ private:
         return;
       }
       last_path_.reset();
+      raw_active_ = false;
       if (!projector_->blackout())
         RCLCPP_ERROR(get_logger(), "Backend failed to black out");
       return;
@@ -267,7 +292,8 @@ private:
       const laser_projection::Color color{static_cast<unsigned char>(color_r_),
                                            static_cast<unsigned char>(color_g_),
                                            static_cast<unsigned char>(color_b_)};
-      if (!projector_->show_raw_frame(points, color, scan_rate_)) {
+      raw_active_ = projector_->show_raw_frame(points, color, scan_rate_);
+      if (!raw_active_) {
         RCLCPP_ERROR(get_logger(),
                      "Backend failed to send raw mirror frame; check backend initialization and device readiness");
       }
@@ -366,6 +392,8 @@ private:
   double render_rate_hz_{};
   double path_timeout_{3.0};
   double tf_max_age_{0.5};
+  bool raw_active_{false};
+  std::shared_ptr<laser_projection::StreamingBackend> streaming_;
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   std::unique_ptr<laser_projection::Projector> projector_;
