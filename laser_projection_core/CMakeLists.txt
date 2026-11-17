@@ -10,6 +10,7 @@ add_library(${PROJECT_NAME}
   src/udp_backend.cpp
   src/helios_backend.cpp
   src/streaming_backend.cpp
+  src/indicators.cpp
 )
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_17)
 target_include_directories(${PROJECT_NAME} PUBLIC
@@ -41,7 +42,7 @@ if(BUILD_TESTING)
   add_library(fake_helios_dac_api SHARED test/fake_helios_dac_api.cpp)
   target_compile_features(fake_helios_dac_api PRIVATE cxx_std_17)
   ament_add_gtest(test_projector test/test_projector.cpp test/test_svg.cpp
-    test/test_streaming.cpp)
+    test/test_streaming.cpp test/test_indicators.cpp)
   target_compile_definitions(test_projector PRIVATE
     FAKE_HELIOS_LIBRARY="$<TARGET_FILE:fake_helios_dac_api>")
   target_link_libraries(test_projector ${PROJECT_NAME} fake_helios_dac_api
