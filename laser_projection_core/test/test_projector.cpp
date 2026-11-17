@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <stdexcept>
+#include <thread>
 
 using namespace laser_projection;
 
@@ -12,6 +13,8 @@ extern "C" int FakeHeliosFrameSize();
 extern "C" std::uint16_t FakeHeliosFrameValue(int index, int channel);
 extern "C" int FakeHeliosStopCalls();
 extern "C" int FakeHeliosShutterLevel();
+extern "C" void FakeHeliosSetPresent(bool value);
+extern "C" int FakeHeliosOpenCalls();
 
 class TestBackend final : public LaserBackend {
 public:
@@ -418,4 +421,38 @@ TEST(Helios, BlackoutStopsDacAndClosesShutterAlsoOnDestruction) {
     EXPECT_EQ(FakeHeliosShutterLevel(), 0);
   }
   EXPECT_EQ(FakeHeliosStopCalls(), stops_before + 2);
+}
+
+TEST(Helios, ReconnectsAfterUsbUnplugAndReplug) {
+  HeliosBackend backend(FAKE_HELIOS_LIBRARY);
+  backend.set_reconnect_interval(std::chrono::milliseconds(0));
+  ASSERT_TRUE(backend.initialize());
+  const std::vector<LaserPoint> frame(4, {0.0, 0.0, {}, true});
+  ASSERT_TRUE(backend.send_frame(frame, 20000.0));
+
+  FakeHeliosSetPresent(false);  // unplug
+  EXPECT_FALSE(backend.send_frame(frame, 20000.0));
+  EXPECT_FALSE(backend.connected());
+  EXPECT_FALSE(backend.blackout());
+  EXPECT_FALSE(backend.send_frame(frame, 20000.0));  // rescans, still absent
+
+  FakeHeliosSetPresent(true);  // replug
+  const int opens_before = FakeHeliosOpenCalls();
+  EXPECT_TRUE(backend.send_frame(frame, 20000.0));
+  EXPECT_TRUE(backend.connected());
+  EXPECT_EQ(FakeHeliosOpenCalls(), opens_before + 1);
+}
+
+TEST(Helios, MissingAtStartupConnectsLaterAndRateLimitsScans) {
+  FakeHeliosSetPresent(false);
+  HeliosBackend backend(FAKE_HELIOS_LIBRARY);
+  backend.set_reconnect_interval(std::chrono::milliseconds(50));
+  EXPECT_FALSE(backend.initialize());
+  const std::vector<LaserPoint> frame(4, {0.0, 0.0, {}, true});
+  const int opens = FakeHeliosOpenCalls();
+  for (int i = 0; i < 20; ++i) EXPECT_FALSE(backend.send_frame(frame, 20000.0));
+  EXPECT_EQ(FakeHeliosOpenCalls(), opens) << "no USB re-scan inside the interval";
+  FakeHeliosSetPresent(true);
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  EXPECT_TRUE(backend.send_frame(frame, 20000.0));
 }

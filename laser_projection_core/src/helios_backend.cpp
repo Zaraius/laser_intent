@@ -13,8 +13,8 @@ HeliosBackend::HeliosBackend(std::string library_path, bool single_mode)
     : library_path_(std::move(library_path)), flags_(single_mode ? 1u << 1 : 0u) {}
 
 HeliosBackend::~HeliosBackend() {
-  if (initialized_) {
-    blackout();  // explicit safe state; don't rely on SDK teardown order
+  if (loaded_) {
+    if (connected_) blackout();  // explicit safe state; don't rely on SDK teardown order
     if (close_devices_) close_devices_();
   }
   if (library_) dlclose(library_);
@@ -26,7 +26,7 @@ static Function load_symbol(void* library, const char* name) {
 }
 
 bool HeliosBackend::initialize() {
-  if (initialized_) return true;
+  if (loaded_) return ensure_connected();
   if (!library_) library_ = dlopen(library_path_.c_str(), RTLD_NOW);
   if (!library_) {
     std::fprintf(stderr, "[HeliosBackend] dlopen failed: %s\n", dlerror());
@@ -41,6 +41,7 @@ bool HeliosBackend::initialize() {
   close_devices_ = load_symbol<CloseDevices>(library_, "CloseDevices");
   stop_ = load_symbol<DeviceCommand>(library_, "Stop");
   set_shutter_ = load_symbol<SetShutter>(library_, "SetShutter");
+  get_is_closed_ = load_symbol<DeviceCommand>(library_, "GetIsClosed");
   if (!open_devices_ || !get_status_ || !write_frame_high_resolution_) {
     std::fprintf(stderr,
                  "[HeliosBackend] API library must export OpenDevices, GetStatus, "
@@ -51,15 +52,50 @@ bool HeliosBackend::initialize() {
     std::fprintf(stderr,
                  "[HeliosBackend] Library lacks Stop/SetShutter; blackout falls back "
                  "to sending a black frame\n");
-  initialized_ = open_devices_() > 0;
-  return initialized_;
+  loaded_ = true;
+  connected_ = open_devices_() > 0;
+  if (!connected_) {
+    std::fprintf(stderr, "[HeliosBackend] No Helios DAC found; retrying every %lld ms\n",
+                 static_cast<long long>(reconnect_interval_.count()));
+    next_reconnect_ = std::chrono::steady_clock::now() + reconnect_interval_;
+  }
+  return connected_;
+}
+
+// The SDK's documented re-scan is CloseDevices() + OpenDevices*(), which gives the
+// re-plugged DAC device number 0 again. Rate-limited so an unplugged DAC costs
+// one USB scan per interval rather than one per frame.
+bool HeliosBackend::ensure_connected() {
+  if (connected_) return true;
+  if (!loaded_ || std::chrono::steady_clock::now() < next_reconnect_) return false;
+  next_reconnect_ = std::chrono::steady_clock::now() + reconnect_interval_;
+  if (close_devices_) close_devices_();
+  connected_ = open_devices_() > 0;
+  if (connected_) {
+    previous_frame_seconds_ = 0.0;
+    std::fprintf(stderr, "[HeliosBackend] Helios DAC connected\n");
+  }
+  return connected_;
+}
+
+// Device-closed (-1000) and libusb (<= -5000) errors mean the DAC is gone; other
+// errors (e.g. busy) are transient.
+void HeliosBackend::check_connection(int error_code) {
+  const bool closed = (get_is_closed_ && get_is_closed_(static_cast<unsigned int>(device_)) == 1) ||
+                      error_code == -1000 || error_code <= -5000;
+  if (!closed) return;
+  connected_ = false;
+  next_reconnect_ = std::chrono::steady_clock::now() + reconnect_interval_;
+  std::fprintf(stderr, "[HeliosBackend] Helios DAC disconnected (error %d); retrying every %lld ms\n",
+               error_code, static_cast<long long>(reconnect_interval_.count()));
 }
 
 bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double scan_rate) {
-  if (!initialized_ || !write_frame_high_resolution_ || points.empty()) {
-    std::fprintf(stderr, "[HeliosBackend] Cannot send frame: backend is uninitialized or frame is empty\n");
+  if (!loaded_ || points.empty()) {
+    std::fprintf(stderr, "[HeliosBackend] Cannot send frame: library not loaded or frame is empty\n");
     return false;
   }
+  if (!ensure_connected()) return false;  // quiet while unplugged
   // Outside these limits the SDK silently resamples the frame instead of failing.
   constexpr double min_pps = 7.0, max_pps = 65535.0;
   constexpr std::size_t max_points = 4095;
@@ -101,6 +137,7 @@ bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double sca
         std::fprintf(stderr,
                      "[HeliosBackend] GetStatus failed repeatedly (status %d)\n",
                      status);
+        check_connection(status);
         return false;
       }
       if (status >= 0) status_errors = 0;
@@ -121,6 +158,7 @@ bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double sca
                  "[HeliosBackend] WriteFrameHighResolution failed "
                  "(result %d, points %zu, scan rate %.3f)\n",
                  result, frame.size(), scan_rate);
+    check_connection(result);
     return false;
   }
   previous_frame_seconds_ = static_cast<double>(frame.size()) / scan_rate;
@@ -128,7 +166,8 @@ bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double sca
 }
 
 bool HeliosBackend::blackout() {
-  if (!initialized_) return false;
+  // Unplugged: nothing to command (the firmware itself stops output on USB disconnect).
+  if (!loaded_ || !connected_) return false;
   if (stop_ && set_shutter_) {
     // Firmware Stop: blanks colours, stops playback, centres XY; it then ignores
     // frames for ~100 ms. The SDK reopens the shutter on the next WriteFrame.
@@ -137,6 +176,8 @@ bool HeliosBackend::blackout() {
     if (stopped == 1 && shutter == 1) return true;
     std::fprintf(stderr, "[HeliosBackend] Stop/SetShutter failed (%d, %d); sending black frame\n",
                  stopped, shutter);
+    check_connection(stopped);
+    if (!connected_) return false;
   }
   const std::vector<LaserPoint> black_frame{{0.0, 0.0, {}, true}};
   return send_frame(black_frame, 30000.0);

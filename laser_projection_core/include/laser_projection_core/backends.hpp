@@ -1,6 +1,7 @@
 #pragma once
 
 #include "laser_projection_core/projector.hpp"
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -39,7 +40,12 @@ public:
   bool initialize() override;
   bool send_frame(const std::vector<LaserPoint>& points, double scan_rate) override;
   bool blackout() override;
+  // Minimum time between USB re-scans while the DAC is missing (default 1 s).
+  void set_reconnect_interval(std::chrono::milliseconds interval) { reconnect_interval_ = interval; }
+  bool connected() const { return connected_; }
 private:
+  bool ensure_connected();
+  void check_connection(int error_code);
   std::string library_path_;
   std::uint8_t flags_{0};
   void* library_{nullptr};
@@ -53,12 +59,16 @@ private:
   using SetShutter = int (*)(unsigned int, bool);
   OpenDevices open_devices_{nullptr};
   GetStatus get_status_{nullptr};
-  bool initialized_{false};
+  bool loaded_{false};     // library loaded and symbols resolved
+  bool connected_{false};  // a DAC is open as device 0
+  std::chrono::milliseconds reconnect_interval_{1000};
+  std::chrono::steady_clock::time_point next_reconnect_{};
   double previous_frame_seconds_{0.0};
   WriteFrameHighResolution write_frame_high_resolution_{nullptr};
   CloseDevices close_devices_{nullptr};
   DeviceCommand stop_{nullptr};
   SetShutter set_shutter_{nullptr};
+  DeviceCommand get_is_closed_{nullptr};
 };
 
 }  // namespace laser_projection

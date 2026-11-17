@@ -19,9 +19,11 @@ StreamingBackend::~StreamingBackend() {
 
 bool StreamingBackend::initialize() {
   if (thread_.joinable()) return true;
-  if (!inner_->initialize()) return false;
+  // Start the output thread even if no DAC is present yet: a backend that can
+  // reconnect (Helios) will pick it up when it is plugged in.
+  const bool ok = inner_->initialize();
   thread_ = std::thread(&StreamingBackend::run, this);
-  return true;
+  return ok;
 }
 
 bool StreamingBackend::send_frame(const std::vector<LaserPoint>& points, double scan_rate) {
