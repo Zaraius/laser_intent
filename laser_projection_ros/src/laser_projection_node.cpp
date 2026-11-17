@@ -429,7 +429,14 @@ private:
       const double turn = laser_projection::resolve_turn(
           laser_projection::heading_ahead(path, turn_lookahead_), command, last_turn_);
       if (turn != 0.0) last_turn_ = turn;
-      turn_shown_ = std::abs(turn) > (turn_shown_ ? 0.6 : 1.0) * turn_threshold_;
+      // Once cmd_vel is known to exist, the arrow only shows while the robot is being
+      // driven, so it disappears when the robot stops (not at path_timeout). Without
+      // any cmd_vel (bench test with a hand-published /plan) the path alone decides.
+      const bool moving = command && (std::abs(command->linear) > 0.01 ||
+                                      std::abs(command->angular) > 0.05);
+      const bool have_cmd_vel = last_command_received_ != std::chrono::steady_clock::time_point{};
+      turn_shown_ = (moving || !have_cmd_vel) &&
+                    std::abs(turn) > (turn_shown_ ? 0.6 : 1.0) * turn_threshold_;
       if (turn_shown_)
         for (auto& shape : laser_projection::turn_arrow(turn, turn_style_))
           shapes.push_back(std::move(shape));
