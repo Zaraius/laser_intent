@@ -30,17 +30,26 @@ public:
   bool fail_send{false};
 };
 
-TEST(Core, PlaneIntersectionAndHeight) {
-  PlaneSurface plane;
-  auto result = plane.intersect({{0, 0, 1}, {1, 0, -1}});
-  ASSERT_TRUE(result);
-  EXPECT_DOUBLE_EQ(result->x, 1.0);
+// Floor square [-1,1]^2 mapped 1:1 onto the full mirror field.
+static Calibration2D identity_calibration() {
+  Calibration2D calibration;
+  calibration.fit({{{-1, -1}, {-1, -1}}, {{1, -1}, {1, -1}},
+                   {{1, 1}, {1, 1}}, {{-1, 1}, {-1, 1}}});
+  return calibration;
+}
+
+TEST(Core, PathDrawingWithoutCalibrationBlacksOut) {
+  auto backend = std::make_shared<TestBackend>();
+  Projector projector(backend);
+  EXPECT_FALSE(projector.show_path({{0, 0, 0}, {0.5, 0, 0}}));
+  EXPECT_EQ(backend->blackout_count, 1);
+  EXPECT_TRUE(backend->frame.empty());
 }
 
 TEST(Core, PathSamplingAndColor) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
-  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}}, {{0, 0, 1}, {}},
+  Projector projector(backend, identity_calibration());
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}},
                                   {{255, 0, 0}, 0.25}));
   EXPECT_EQ(backend->frame.front().color.r, 255);
   EXPECT_GE(backend->frame.size(), 5u);
@@ -49,12 +58,11 @@ TEST(Core, PathSamplingAndColor) {
 
 TEST(Core, RobotWidthDrawsTwoOffsetRailsInsteadOfCenterline) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  Projector projector(backend, identity_calibration());
   PathOptions options;
   options.point_spacing = 0.1;
   options.robot_width = 0.4;
-  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}},
-                                  {{0, 0, 1}, {}}, options));
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}}, options));
 
   bool saw_left_rail = false;
   bool saw_right_rail = false;
@@ -70,29 +78,29 @@ TEST(Core, RobotWidthDrawsTwoOffsetRailsInsteadOfCenterline) {
 
 TEST(Core, RobotWidthOffsetsAroundPathTurns) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  Projector projector(backend, identity_calibration());
   PathOptions options;
   options.point_spacing = 0.05;
   options.robot_width = 0.4;
-  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}},
-                                  {{0, 0, 1}, {}}, options));
+  // Path kept inside the calibrated [-1,1] square so the outer corner is not clipped.
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {0.5, 0, 0}, {0.5, 0.5, 0}}, options));
 
   EXPECT_TRUE(std::any_of(backend->frame.begin(), backend->frame.end(),
                           [](const LaserPoint& point) {
-                            return !point.blank && std::abs(point.x - 0.8) < 1e-9 &&
+                            return !point.blank && std::abs(point.x - 0.3) < 1e-9 &&
                                    std::abs(point.y - 0.2) < 1e-9;
                           }));
   EXPECT_TRUE(std::any_of(backend->frame.begin(), backend->frame.end(),
                           [](const LaserPoint& point) {
-                            return !point.blank && std::abs(point.x - 1.2) < 1e-9 &&
+                            return !point.blank && std::abs(point.x - 0.7) < 1e-9 &&
                                    std::abs(point.y + 0.2) < 1e-9;
                           }));
 }
 
 TEST(Core, BlackoutClearsLastFrameAndCallsBackend) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
-  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}}, {{0, 0, 1}, {}}));
+  Projector projector(backend, identity_calibration());
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}}));
   ASSERT_FALSE(projector.last_frame().empty());
 
   ASSERT_TRUE(projector.blackout());
@@ -103,8 +111,8 @@ TEST(Core, BlackoutClearsLastFrameAndCallsBackend) {
 
 TEST(Core, OptionalArrowAddsBlankedTravel) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
-  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}}, {{0, 0, 1}, {}},
+  Projector projector(backend, identity_calibration());
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}},
                                   {{255, 0, 0}, 0.25, true}));
 
   // Initial blank and lit shaft.
@@ -137,10 +145,9 @@ TEST(Core, OptionalArrowAddsBlankedTravel) {
 
 TEST(Core, MultiplePathsKeepBlankedTravelBetweenArrows) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  Projector projector(backend, identity_calibration());
   ASSERT_TRUE(projector.show_paths(
-      {{{0, 0, 0}, {1, 0, 0}}, {{0, 1, 0}, {1, 1, 0}}},
-      {{0, 0, 1}, {}}, {{255, 0, 0}, 0.25, true}));
+      {{{0, 0, 0}, {1, 0, 0}}, {{0, 1, 0}, {1, 1, 0}}}, {{255, 0, 0}, 0.25, true}));
 
   EXPECT_GT(std::count_if(backend->frame.begin(), backend->frame.end(),
                           [](const LaserPoint& point) { return point.blank; }),
@@ -152,9 +159,8 @@ TEST(Core, MultiplePathsKeepBlankedTravelBetweenArrows) {
 
 TEST(Core, FrameReturnToFirstPointIsBlanked) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
-  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}},
-                                  {{0, 0, 1}, {}}, {{255, 0, 0}, 0.25}));
+  Projector projector(backend, identity_calibration());
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}}, {{255, 0, 0}, 0.25}));
 
   ASSERT_GE(backend->frame.size(), 11u);
   EXPECT_TRUE(backend->frame.front().blank);
@@ -165,27 +171,17 @@ TEST(Core, FrameReturnToFirstPointIsBlanked) {
   EXPECT_NEAR(backend->frame.back().y, backend->frame.front().y, 1e-9);
 }
 
-TEST(Core, ProjectorOrientationChangesLocalOutput) {
-  auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
-  const double half = 0.7071067811865476;
-  ASSERT_TRUE(projector.show_path({{1, 0, 0}}, {{0, 0, 1}, {0, 0, half, half}},
-                                  {{255, 0, 0}, 0.25}));
-  EXPECT_NEAR(backend->frame.front().x, 0.0, 1e-9);
-  EXPECT_NEAR(backend->frame.front().y, -1.0, 1e-9);
-}
-
 TEST(Core, SinglePointProducesLitSamples) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
-  ASSERT_TRUE(projector.show_path({{0, 0, 0}}, {{0, 0, 1}, {}}));
+  Projector projector(backend, identity_calibration());
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}}));
   EXPECT_EQ(backend->frame.size(), 9u);
   EXPECT_FALSE(backend->frame.back().blank);
 }
 
 TEST(Core, RawFrameBypassesProjectionAndCalibration) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  Projector projector(backend, identity_calibration());
   const std::vector<LaserPoint> points{
       {-0.75, 0.5, {255, 0, 0}, true},
       {0.25, -0.5, {0, 255, 0}, false},
@@ -209,7 +205,7 @@ TEST(Core, RawFrameBypassesProjectionAndCalibration) {
 
 TEST(Core, RawFrameRejectsOutOfRangeCoordinates) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  Projector projector(backend, identity_calibration());
   const std::vector<LaserPoint> points{
       {0.0, 0.0, {0, 0, 0}, true},
       {1.01, 0.0, {255, 255, 255}, false},
@@ -271,7 +267,7 @@ TEST(Core, FourCornerCalibrationSupportsInsetMirrorRange) {
   EXPECT_FALSE(calibration.contains({0.8, 0.0}));
 
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend, {}, calibration);
+  Projector projector(backend, calibration);
   ASSERT_TRUE(projector.show_path({{0, 0.5, 0}, {2.1, 0.5, 0}}, {}));
   ASSERT_FALSE(backend->frame.empty());
   EXPECT_TRUE(std::all_of(backend->frame.begin(), backend->frame.end(),
@@ -287,7 +283,7 @@ TEST(Core, ProjectorUsesFourCornerCalibrationWithoutProjectorPose) {
   Calibration2D calibration;
   calibration.fit({{{0, 0}, {-1, -1}}, {{2, 0}, {1, -1}},
                    {{2, 1}, {1, 1}}, {{0, 1}, {-1, 1}}});
-  Projector projector(std::make_shared<PlaneSurface>(), backend, {}, calibration);
+  Projector projector(backend, calibration);
   ASSERT_TRUE(projector.show_path({{0, 0, 0}, {2, 0, 0}}, {}));
   ASSERT_FALSE(backend->frame.empty());
   EXPECT_NEAR(backend->frame.front().x, -1.0, 1e-9);
@@ -301,7 +297,7 @@ TEST(Core, FourCornerCalibrationClipsCrossingPathToMirrorField) {
   Calibration2D calibration;
   calibration.fit({{{0, 0}, {-1, -1}}, {{2, 0}, {1, -1}},
                    {{2, 1}, {1, 1}}, {{0, 1}, {-1, 1}}});
-  Projector projector(std::make_shared<PlaneSurface>(), backend, {}, calibration);
+  Projector projector(backend, calibration);
   ASSERT_TRUE(projector.show_path({{-1, 0.5, 0}, {3, 0.5, 0}}, {}));
   ASSERT_FALSE(backend->frame.empty());
   EXPECT_TRUE(std::all_of(backend->frame.begin(), backend->frame.end(),
@@ -317,7 +313,7 @@ TEST(Core, FourCornerCalibrationBlanksPathWhollyOutsideMirrorField) {
   Calibration2D calibration;
   calibration.fit({{{0, 0}, {-1, -1}}, {{2, 0}, {1, -1}},
                    {{2, 1}, {1, 1}}, {{0, 1}, {-1, 1}}});
-  Projector projector(std::make_shared<PlaneSurface>(), backend, {}, calibration);
+  Projector projector(backend, calibration);
   EXPECT_FALSE(projector.show_path({{2.1, 0.5, 0}, {2.2, 0.5, 0}}, {}));
   EXPECT_TRUE(backend->frame.empty());
   EXPECT_EQ(backend->blackout_count, 1);
@@ -328,7 +324,7 @@ TEST(Core, FourCornerCalibrationKeepsTravelBetweenClippedSegmentsBlank) {
   Calibration2D calibration;
   calibration.fit({{{0, 0}, {-1, -1}}, {{2, 0}, {1, -1}},
                    {{2, 2}, {1, 1}}, {{0, 2}, {-1, 1}}});
-  Projector projector(std::make_shared<PlaneSurface>(), backend, {}, calibration);
+  Projector projector(backend, calibration);
   ASSERT_TRUE(projector.show_path(
       {{0.5, 1, 0}, {2.5, 1, 0}, {2.5, 3, 0}, {1.5, 1, 0}}, {}));
 
@@ -393,9 +389,9 @@ TEST(Helios, RawCoordinatesUseHighResolutionFieldWithoutWrapping) {
 
 TEST(Core, FailedSendBlacksOutInsteadOfLeavingOldFrame) {
   auto backend = std::make_shared<TestBackend>();
-  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  Projector projector(backend, identity_calibration());
   backend->fail_send = true;
-  EXPECT_FALSE(projector.show_path({{0, 0, 0}, {1, 0, 0}}, {{0, 0, 1}, {}}));
+  EXPECT_FALSE(projector.show_path({{0, 0, 0}, {1, 0, 0}}));
   EXPECT_EQ(backend->blackout_count, 1);
   EXPECT_TRUE(projector.last_frame().empty());
 }

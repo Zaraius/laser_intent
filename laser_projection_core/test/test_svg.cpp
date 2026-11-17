@@ -157,8 +157,7 @@ TEST(Svg, RejectsInvalidBoxAndExcessiveFrame) {
 
 TEST(Svg, ProjectorKeepsPerPointColorsForRawFrames) {
   auto backend = std::make_shared<CaptureBackend>();
-  laser_projection::Projector projector(
-      std::make_shared<laser_projection::PlaneSurface>(), backend);
+  laser_projection::Projector projector(backend);
   const std::vector<laser_projection::LaserPoint> points{
       {0.0, 0.0, {}, true},
       {0.1, 0.0, {255, 0, 0}, false},

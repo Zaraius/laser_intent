@@ -124,8 +124,7 @@ int main(int argc, char** argv) {
 
     auto backend = std::make_shared<laser_projection::UdpBackend>(
         host, static_cast<unsigned short>(port));
-    laser_projection::Projector projector(
-        std::make_shared<laser_projection::PlaneSurface>(), backend);
+    laser_projection::Projector projector(backend);
     if (!projector.initialize())
       throw std::runtime_error("Could not initialize UDP backend");
     if (!projector.show_raw_frame(rendered.points, scan_rate))

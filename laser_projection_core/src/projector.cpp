@@ -7,19 +7,6 @@
 
 namespace laser_projection {
 
-static Point3D rotate_inverse(const Point3D& point, const Quaternion& q) {
-  const double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-  if (norm < 1e-12) return point;
-  const double x = -q.x / norm, y = -q.y / norm, z = -q.z / norm, w = q.w / norm;
-  return {
-    (1 - 2 * (y * y + z * z)) * point.x + 2 * (x * y - z * w) * point.y +
-      2 * (x * z + y * w) * point.z,
-    2 * (x * y + z * w) * point.x + (1 - 2 * (x * x + z * z)) * point.y +
-      2 * (y * z - x * w) * point.z,
-    2 * (x * z - y * w) * point.x + 2 * (y * z + x * w) * point.y +
-      (1 - 2 * (x * x + y * y)) * point.z};
-}
-
 static std::vector<Point3D> offset_path(const std::vector<Point3D>& path,
                                             double offset) {
       if (path.size() < 2 || offset == 0.0) return path;
@@ -76,19 +63,9 @@ static std::vector<Point3D> offset_path(const std::vector<Point3D>& path,
       return result;
 }
 
-std::optional<Point3D> PlaneSurface::intersect(const Ray& ray) const {
-  if (std::abs(ray.direction.z) < 1e-9) return std::nullopt;
-  const double t = (z_ - ray.origin.z) / ray.direction.z;
-  if (t < 0.0) return std::nullopt;
-  return Point3D{ray.origin.x + t * ray.direction.x,
-                 ray.origin.y + t * ray.direction.y, z_};
-}
-
-Projector::Projector(std::shared_ptr<const ProjectionSurface> surface,
-                     std::shared_ptr<LaserBackend> backend, Calibration calibration,
+Projector::Projector(std::shared_ptr<LaserBackend> backend,
                      Calibration2D surface_calibration)
-    : surface_(std::move(surface)), backend_(std::move(backend)),
-      calibration_(calibration), surface_calibration_(std::move(surface_calibration)) {}
+    : backend_(std::move(backend)), surface_calibration_(std::move(surface_calibration)) {}
 
 void Calibration2D::fit(
     const std::vector<CalibrationPoint2D>& correspondences) {
@@ -287,16 +264,15 @@ bool Projector::blackout() {
   return backend_->blackout();
 }
 
-bool Projector::show_path(const std::vector<Point3D>& path, ProjectorPose projector_pose,
-                          PathOptions options, double scan_rate) {
-  return show_paths({path}, projector_pose, options, scan_rate);
+bool Projector::show_path(const std::vector<Point3D>& path, PathOptions options,
+                          double scan_rate) {
+  return show_paths({path}, options, scan_rate);
 }
 
 bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
-                           ProjectorPose projector_pose, PathOptions options,
-                           double scan_rate) {
+                           PathOptions options, double scan_rate) {
   last_frame_.clear();
-  const bool valid_input = !paths.empty() &&
+  const bool valid_input = surface_calibration_.fitted() && !paths.empty() &&
       std::isfinite(options.point_spacing) && options.point_spacing > 0.0 &&
       std::isfinite(options.robot_width) && options.robot_width >= 0.0 &&
       std::isfinite(scan_rate) && scan_rate > 0.0 &&
@@ -326,90 +302,78 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
     }
   }
   for (const auto& path : working_paths) {
-    if (surface_calibration_.fitted()) {
-      if (path.size() == 1) {
-        const auto clipped_surface =
-            surface_calibration_.clip_surface_segment(path.front(), path.front());
-        if (!clipped_surface) continue;
-        const auto& surface_point = clipped_surface->first;
-        const auto mapped =
-            surface_calibration_.map({surface_point.x, surface_point.y});
-        if (mapped && surface_calibration_.contains(*mapped))
-          projected_paths.push_back(
-              {{Point3D{mapped->x, mapped->y, surface_point.z}}, false});
+    if (path.size() == 1) {
+      const auto clipped_surface =
+          surface_calibration_.clip_surface_segment(path.front(), path.front());
+      if (!clipped_surface) continue;
+      const auto& surface_point = clipped_surface->first;
+      const auto mapped =
+          surface_calibration_.map({surface_point.x, surface_point.y});
+      if (mapped && surface_calibration_.contains(*mapped))
+        projected_paths.push_back(
+            {{Point3D{mapped->x, mapped->y, surface_point.z}}, false});
+      continue;
+    }
+
+    std::vector<Point3D> current;
+    bool current_ends_at_path_end = false;
+    const auto flush_current = [&]() {
+      if (!current.empty()) {
+        projected_paths.push_back(
+            {std::move(current), options.arrows && current_ends_at_path_end});
+        current.clear();
+      }
+      current_ends_at_path_end = false;
+    };
+    const auto same_point = [](const Point3D& a, const Point3D& b) {
+      return std::abs(a.x - b.x) < 1e-9 &&
+             std::abs(a.y - b.y) < 1e-9;
+    };
+
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+      const auto& start = path[i];
+      const auto& end = path[i + 1];
+      const auto clipped_surface =
+          surface_calibration_.clip_surface_segment(start, end);
+      if (!clipped_surface) {
+        flush_current();
+        continue;
+      }
+      const auto& clipped_start = clipped_surface->first;
+      const auto& clipped_end = clipped_surface->second;
+      const auto mapped_start =
+          surface_calibration_.map({clipped_start.x, clipped_start.y});
+      const auto mapped_end =
+          surface_calibration_.map({clipped_end.x, clipped_end.y});
+      if (!mapped_start || !mapped_end) {
+        flush_current();
+        continue;
+      }
+      const Point3D mapped_a{mapped_start->x, mapped_start->y, clipped_start.z};
+      const Point3D mapped_b{mapped_end->x, mapped_end->y, clipped_end.z};
+      const auto clipped = surface_calibration_.clip_segment(mapped_a, mapped_b);
+      if (!clipped) {
+        flush_current();
         continue;
       }
 
-      std::vector<Point3D> current;
-      bool current_ends_at_path_end = false;
-      const auto flush_current = [&]() {
-        if (!current.empty()) {
-          projected_paths.push_back(
-              {std::move(current), options.arrows && current_ends_at_path_end});
-          current.clear();
-        }
-        current_ends_at_path_end = false;
-      };
-      const auto same_point = [](const Point3D& a, const Point3D& b) {
-        return std::abs(a.x - b.x) < 1e-9 &&
-               std::abs(a.y - b.y) < 1e-9;
-      };
-
-      for (std::size_t i = 0; i + 1 < path.size(); ++i) {
-        const auto& start = path[i];
-        const auto& end = path[i + 1];
-        const auto clipped_surface =
-            surface_calibration_.clip_surface_segment(start, end);
-        if (!clipped_surface) {
-          flush_current();
-          continue;
-        }
-        const auto& clipped_start = clipped_surface->first;
-        const auto& clipped_end = clipped_surface->second;
-        const auto mapped_start =
-            surface_calibration_.map({clipped_start.x, clipped_start.y});
-        const auto mapped_end =
-            surface_calibration_.map({clipped_end.x, clipped_end.y});
-        if (!mapped_start || !mapped_end) {
-          flush_current();
-          continue;
-        }
-        const Point3D mapped_a{mapped_start->x, mapped_start->y, clipped_start.z};
-        const Point3D mapped_b{mapped_end->x, mapped_end->y, clipped_end.z};
-        const auto clipped = surface_calibration_.clip_segment(mapped_a, mapped_b);
-        if (!clipped) {
-          flush_current();
-          continue;
-        }
-
-        if (current.empty()) {
-          current.push_back(clipped->first);
-        } else if (!same_point(current.back(), clipped->first)) {
-          flush_current();
-          current.push_back(clipped->first);
-        }
-        if (!same_point(current.back(), clipped->second))
-          current.push_back(clipped->second);
-        const bool reaches_path_end =
-            same_point(clipped_end, end) && same_point(clipped->second, mapped_b);
-        current_ends_at_path_end =
-            i + 2 == path.size() && reaches_path_end;
-        if (!current_ends_at_path_end && i + 2 < path.size() &&
-            !reaches_path_end)
-          flush_current();
+      if (current.empty()) {
+        current.push_back(clipped->first);
+      } else if (!same_point(current.back(), clipped->first)) {
+        flush_current();
+        current.push_back(clipped->first);
       }
-      flush_current();
-    } else {
-      std::vector<Point3D> projected;
-      for (const auto& target : path) {
-        auto point = surface_->intersect({projector_pose.position,
-          {target.x - projector_pose.position.x, target.y - projector_pose.position.y,
-           target.z - projector_pose.position.z}});
-        if (point) projected.push_back(*point);
-      }
-      if (!projected.empty())
-        projected_paths.push_back({std::move(projected), options.arrows});
+      if (!same_point(current.back(), clipped->second))
+        current.push_back(clipped->second);
+      const bool reaches_path_end =
+          same_point(clipped_end, end) && same_point(clipped->second, mapped_b);
+      current_ends_at_path_end =
+          i + 2 == path.size() && reaches_path_end;
+      if (!current_ends_at_path_end && i + 2 < path.size() &&
+          !reaches_path_end)
+        flush_current();
     }
+    flush_current();
   }
   if (projected_paths.empty()) {
     backend_->blackout();
@@ -417,16 +381,7 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
   }
 
   auto append = [&](Point3D p, bool blank) {
-    if (surface_calibration_.fitted()) {
-      last_frame_.push_back({p.x, p.y, options.color, blank});
-      return;
-    }
-    const auto local = rotate_inverse(
-        {p.x - projector_pose.position.x, p.y - projector_pose.position.y,
-         p.z - projector_pose.position.z}, projector_pose.orientation);
-    last_frame_.push_back({local.x * calibration_.scale_x + calibration_.offset_x,
-                           local.y * calibration_.scale_y + calibration_.offset_y,
-                           options.color, blank});
+    last_frame_.push_back({p.x, p.y, options.color, blank});
   };
   Point3D frame_end = projected_paths.front().points.front();
   auto append_blank_travel = [&](const Point3D& start, const Point3D& end) {
@@ -475,9 +430,9 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
         const double uy = (tip.y - from.y) / length;
         const Point3D left{tip.x - size * (ux - uy), tip.y - size * (uy + ux), tip.z};
         const Point3D right{tip.x - size * (ux + uy), tip.y - size * (uy - ux), tip.z};
-        const bool arrow_in_bounds = !surface_calibration_.fitted() ||
-            (surface_calibration_.contains({left.x, left.y}) &&
-             surface_calibration_.contains({right.x, right.y}));
+        const bool arrow_in_bounds =
+            surface_calibration_.contains({left.x, left.y}) &&
+            surface_calibration_.contains({right.x, right.y});
 
         auto append_stroke = [&](const Point3D& start, const Point3D& end) {
           append(start, true);
@@ -509,7 +464,7 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
       std::all_of(last_frame_.begin(), last_frame_.end(), [](const LaserPoint& point) {
         return std::isfinite(point.x) && std::isfinite(point.y);
       });
-  const bool in_mirror_field = !surface_calibration_.fitted() ||
+  const bool in_mirror_field =
       std::all_of(last_frame_.begin(), last_frame_.end(), [](const LaserPoint& point) {
         return point.x >= -1.0 && point.x <= 1.0 &&
                point.y >= -1.0 && point.y <= 1.0;
