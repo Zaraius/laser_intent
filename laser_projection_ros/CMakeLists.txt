@@ -16,5 +16,5 @@ target_compile_options(laser_projection_node PRIVATE -Wall -Wextra -Wpedantic)
 ament_target_dependencies(laser_projection_node rclcpp nav_msgs geometry_msgs tf2_ros
   tf2_geometry_msgs visualization_msgs std_msgs laser_projection_core)
 install(TARGETS laser_projection_node DESTINATION lib/${PROJECT_NAME})
-install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY launch calibration DESTINATION share/${PROJECT_NAME})
 ament_package()
