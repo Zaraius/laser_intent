@@ -40,6 +40,48 @@ TEST(Core, PathSamplingAndColor) {
   EXPECT_TRUE(backend->frame.front().blank);
 }
 
+TEST(Core, RobotWidthDrawsTwoOffsetRailsInsteadOfCenterline) {
+  auto backend = std::make_shared<TestBackend>();
+  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  PathOptions options;
+  options.point_spacing = 0.1;
+  options.robot_width = 0.4;
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}},
+                                  {{0, 0, 1}, {}}, options));
+
+  bool saw_left_rail = false;
+  bool saw_right_rail = false;
+  for (const auto& point : backend->frame) {
+    if (point.blank) continue;
+    EXPECT_NEAR(std::abs(point.y), 0.2, 1e-9);
+    saw_left_rail |= point.y > 0.0;
+    saw_right_rail |= point.y < 0.0;
+  }
+  EXPECT_TRUE(saw_left_rail);
+  EXPECT_TRUE(saw_right_rail);
+}
+
+TEST(Core, RobotWidthOffsetsAroundPathTurns) {
+  auto backend = std::make_shared<TestBackend>();
+  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  PathOptions options;
+  options.point_spacing = 0.05;
+  options.robot_width = 0.4;
+  ASSERT_TRUE(projector.show_path({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}},
+                                  {{0, 0, 1}, {}}, options));
+
+  EXPECT_TRUE(std::any_of(backend->frame.begin(), backend->frame.end(),
+                          [](const LaserPoint& point) {
+                            return !point.blank && std::abs(point.x - 0.8) < 1e-9 &&
+                                   std::abs(point.y - 0.2) < 1e-9;
+                          }));
+  EXPECT_TRUE(std::any_of(backend->frame.begin(), backend->frame.end(),
+                          [](const LaserPoint& point) {
+                            return !point.blank && std::abs(point.x - 1.2) < 1e-9 &&
+                                   std::abs(point.y + 0.2) < 1e-9;
+                          }));
+}
+
 TEST(Core, BlackoutClearsLastFrameAndCallsBackend) {
   auto backend = std::make_shared<TestBackend>();
   Projector projector(std::make_shared<PlaneSurface>(), backend);

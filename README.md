@@ -120,6 +120,8 @@ Put the actual measured coordinates in a ROS parameter file and load it with
 laser_projection_node:
   ros__parameters:
     projection_frame: base_link
+    # Set this to the measured robot width in meters; 0 keeps the centerline.
+    robot_width: 0.0
     # Replace these example meter coordinates with your measured corners.
     calibration_surface_corners: [-0.5, -0.4, 0.5, -0.4, 0.5, 0.4, -0.5, 0.4]
     # Optional inset in normalized mirror coordinates; default is [-1,-1,1,1].
@@ -145,6 +147,15 @@ node keeps using its existing projector-TF ray projection and scale/offset
 calibration. The four-corner calibration is a projective homography, so it
 corrects perspective on one plane; it does not calibrate changing floor height,
 robot pitch/roll, or non-planar surfaces.
+
+Set `robot_width` to the robot's full physical width in meters to draw two
+path rails at half that distance to either side of the Nav2 centerline. For
+example, add `-p robot_width:=0.50` to the launch command only if the robot is
+actually 0.50 m wide. A value of `0.0` (the default) draws the original
+centerline. The left/right sides are relative to the direction of travel.
+This doubles the path strokes, so the generated laser frame may have more
+points; `point_spacing` controls their density.
+
 The ROS node keeps only the latest queued path and blacks out the projector
 after three seconds without receiving a new path.
 
@@ -279,17 +290,16 @@ ros2 topic pub --once /plan nav_msgs/msg/Path "{header: {frame_id: map}, poses: 
 
 
 command to run:
-ros2 run laser_projection_ros laser_projection_node --ros-args \
-  --params-file /home/agx/ros2_jazzy/src/laser_intent/laser_projection_ros/calibration/calibration.yaml \
-  -p backend:=helios \
-  -p helios_library:=/home/agx/helios_dac/sdk/cpp/shared_library/libHeliosDacAPI.so.timeoutfix \
-  -p scan_rate:=10000.0 \
-  -p point_spacing:=0.01
+ ros2 run laser_projection_ros laser_projection_node --ros-args   --params-file /home/agx/ros2_jazzy/src/laser_intent/laser_projection_ros/calibration/calibration.yaml   -p backend:=helios   -p helios_library:=/home/agx/helios_dac/sdk/cpp/shared_library/libHeliosDacAPI.so.timeoutfix   -p scan_rate:=20000.0   -p point_spacing:=0.01   -p robot_width:=0.50
+
+
+ ros2 launch scout_mini_nav custom_navigation.launch.py params_file:=src/scout_mini_nav/config/nav2_params.yaml use_sim_time:=False
+
+
+ros2 launch scout_base scout_base.launch.py     is_scout_mini:=true is_omni_wheel:=false port_name:=can0
+
+ ros2 launch nav2_bringup rviz_launch.py
+
 
 ros2 topic pub --once /plan nav_msgs/msg/Path \
   "{header: {frame_id: base_link}, poses: [{pose: {position: {x: 1.0, y: -0.3}, orientation: {w: 1.0}}}, {pose: {position: {x: 1.0, y: 0.3}, orientation: {w: 1.0}}}]}"
-
-
-
-
-  ros2 run laser_projection_ros laser_projection_node --ros-args   --log-level laser_projection_node:=debug   --params-file /home/agx/ros2_jazzy/src/laser_intent/laser_projection_ros/calibration/calibration.yaml   -p backend:=helios   -p helios_library:=/home/agx/helios_dac/sdk/cpp/shared_library/libHeliosDacAPI.so.timeoutfix   -p scan_rate:=10000.0   -p point_spacing:=0.1

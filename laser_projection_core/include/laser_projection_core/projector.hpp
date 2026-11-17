@@ -75,6 +75,7 @@ struct PathOptions {
   Color color{0, 255, 0};
   double point_spacing{0.05};
   bool arrows{false};
+  double robot_width{0.0};
 };
 
 class Projector {

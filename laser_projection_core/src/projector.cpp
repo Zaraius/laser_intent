@@ -20,6 +20,62 @@ static Point3D rotate_inverse(const Point3D& point, const Quaternion& q) {
       (1 - 2 * (x * x + y * y)) * point.z};
 }
 
+static std::vector<Point3D> offset_path(const std::vector<Point3D>& path,
+                                            double offset) {
+      if (path.size() < 2 || offset == 0.0) return path;
+      std::vector<Point3D> result;
+      result.reserve(path.size());
+      const double max_miter = std::abs(offset) * 4.0;
+      for (std::size_t i = 0; i < path.size(); ++i) {
+        std::optional<Point2D> previous_direction;
+        std::optional<Point2D> next_direction;
+        for (std::size_t j = i; j > 0 && !previous_direction; --j) {
+          const auto& a = path[j - 1];
+          const auto& b = path[j];
+          const double dx = b.x - a.x;
+          const double dy = b.y - a.y;
+          const double length = std::hypot(dx, dy);
+          if (length > 1e-12) previous_direction = Point2D{dx / length, dy / length};
+        }
+        for (std::size_t j = i; j + 1 < path.size() && !next_direction; ++j) {
+          const double dx = path[j + 1].x - path[j].x;
+          const double dy = path[j + 1].y - path[j].y;
+          const double length = std::hypot(dx, dy);
+          if (length > 1e-12) next_direction = Point2D{dx / length, dy / length};
+        }
+        if (!previous_direction && !next_direction) {
+          result.push_back(path[i]);
+          continue;
+        }
+        const Point2D direction = previous_direction && next_direction
+            ? Point2D{previous_direction->x + next_direction->x,
+                      previous_direction->y + next_direction->y}
+            : (previous_direction ? *previous_direction : *next_direction);
+        const double direction_length = std::hypot(direction.x, direction.y);
+        if (direction_length <= 1e-12) {
+          const auto& fallback = next_direction ? *next_direction : *previous_direction;
+          result.push_back({path[i].x - offset * fallback.y,
+                            path[i].y + offset * fallback.x, path[i].z});
+          continue;
+        }
+
+        const Point2D tangent{direction.x / direction_length,
+                              direction.y / direction_length};
+        const Point2D normal{-tangent.y, tangent.x};
+        double miter_scale = offset;
+        if (previous_direction && next_direction) {
+          const Point2D next_normal{-next_direction->y, next_direction->x};
+          const double denominator = normal.x * next_normal.x +
+                                     normal.y * next_normal.y;
+          if (std::abs(denominator) > 1e-6)
+            miter_scale = std::clamp(offset / denominator, -max_miter, max_miter);
+        }
+        result.push_back({path[i].x + normal.x * miter_scale,
+                          path[i].y + normal.y * miter_scale, path[i].z});
+      }
+      return result;
+}
+
 std::optional<Point3D> PlaneSurface::intersect(const Ray& ray) const {
   if (std::abs(ray.direction.z) < 1e-9) return std::nullopt;
   const double t = (z_ - ray.origin.z) / ray.direction.z;
@@ -242,6 +298,7 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
   last_frame_.clear();
   const bool valid_input = !paths.empty() &&
       std::isfinite(options.point_spacing) && options.point_spacing > 0.0 &&
+      std::isfinite(options.robot_width) && options.robot_width >= 0.0 &&
       std::isfinite(scan_rate) && scan_rate > 0.0 &&
       std::all_of(paths.begin(), paths.end(), [](const auto& path) {
         return std::all_of(path.begin(), path.end(), [](const Point3D& point) {
@@ -258,7 +315,17 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
     bool draw_arrow_at_end{};
   };
   std::vector<ProjectedPath> projected_paths;
+  std::vector<std::vector<Point3D>> working_paths;
+  working_paths.reserve(paths.size() * (options.robot_width > 0.0 ? 2 : 1));
   for (const auto& path : paths) {
+    if (options.robot_width > 0.0 && path.size() > 1) {
+      working_paths.push_back(offset_path(path, options.robot_width * 0.5));
+      working_paths.push_back(offset_path(path, -options.robot_width * 0.5));
+    } else {
+      working_paths.push_back(path);
+    }
+  }
+  for (const auto& path : working_paths) {
     if (surface_calibration_.fitted()) {
       if (path.size() == 1) {
         const auto clipped_surface =

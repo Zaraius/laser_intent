@@ -33,6 +33,9 @@ public:
     color_b_ = declare_parameter("color_b", 0);
     color_topic_ = declare_parameter("color_topic", std::string("/laser_color"));
     point_spacing_ = declare_parameter("point_spacing", 0.05);
+    robot_width_ = declare_parameter("robot_width", 0.0);
+    if (!std::isfinite(robot_width_) || robot_width_ < 0.0)
+      throw std::invalid_argument("robot_width must be finite and non-negative");
     declare_parameter("svg_bottom_left_x", -1.0);
     declare_parameter("svg_bottom_left_y", -1.0);
     declare_parameter("svg_top_right_x", 1.0);
@@ -413,6 +416,7 @@ private:
                        static_cast<unsigned char>(color_b_)};
       options.point_spacing = point_spacing_;
       options.arrows = arrows_;
+      options.robot_width = robot_width_;
       const bool sent = projector_->show_path(path, projector_pose, options, scan_rate_);
       if (!sent) {
         RCLCPP_WARN_THROTTLE(
@@ -460,6 +464,7 @@ private:
   int color_b_{};
   double scan_rate_{20000.0};
   double point_spacing_{0.05};
+  double robot_width_{};
   double surface_z_{};
   bool arrows_{false};
   bool demo_active_{false};
