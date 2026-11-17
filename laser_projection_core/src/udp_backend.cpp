@@ -10,7 +10,12 @@ namespace laser_projection {
 UdpBackend::UdpBackend(std::string host, unsigned short port)
     : host_(std::move(host)), port_(port) {}
 
+UdpBackend::~UdpBackend() {
+  if (socket_ >= 0) close(socket_);
+}
+
 bool UdpBackend::initialize() {
+  if (socket_ >= 0) return true;
   socket_ = socket(AF_INET, SOCK_DGRAM, 0);
   if (socket_ < 0) std::perror("[UdpBackend] socket failed");
   return socket_ >= 0;

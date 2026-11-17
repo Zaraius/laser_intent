@@ -10,6 +10,8 @@ using namespace laser_projection;
 
 extern "C" int FakeHeliosFrameSize();
 extern "C" std::uint16_t FakeHeliosFrameValue(int index, int channel);
+extern "C" int FakeHeliosStopCalls();
+extern "C" int FakeHeliosShutterLevel();
 
 class TestBackend final : public LaserBackend {
 public:
@@ -408,4 +410,16 @@ TEST(Helios, RejectsFramesTheSdkWouldSilentlyResample) {
   points.resize(10);
   EXPECT_FALSE(backend.send_frame(points, 70000.0));
   EXPECT_FALSE(backend.send_frame(points, 5.0));
+}
+
+TEST(Helios, BlackoutStopsDacAndClosesShutterAlsoOnDestruction) {
+  const int stops_before = FakeHeliosStopCalls();
+  {
+    HeliosBackend backend(FAKE_HELIOS_LIBRARY);
+    ASSERT_TRUE(backend.initialize());
+    ASSERT_TRUE(backend.blackout());
+    EXPECT_EQ(FakeHeliosStopCalls(), stops_before + 1);
+    EXPECT_EQ(FakeHeliosShutterLevel(), 0);
+  }
+  EXPECT_EQ(FakeHeliosStopCalls(), stops_before + 2);
 }

@@ -7,11 +7,17 @@ struct FakeHeliosPoint {
 };
 
 std::vector<FakeHeliosPoint> last_frame;
+int stop_calls = 0;
+int shutter_level = -1;
 }
 
 extern "C" int OpenDevices() { return 1; }
-extern "C" int GetStatus(int) { return 1; }
-extern "C" void CloseDevices() {}
+extern "C" int GetStatus(unsigned int) { return 1; }
+extern "C" int CloseDevices() { return 1; }
+extern "C" int Stop(unsigned int) { ++stop_calls; return 1; }
+extern "C" int SetShutter(unsigned int, bool level) { shutter_level = level; return 1; }
+extern "C" int FakeHeliosStopCalls() { return stop_calls; }
+extern "C" int FakeHeliosShutterLevel() { return shutter_level; }
 
 extern "C" int WriteFrameHighResolution(unsigned int, int, std::uint8_t,
                                         FakeHeliosPoint* points, int count) {

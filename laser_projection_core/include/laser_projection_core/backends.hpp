@@ -15,6 +15,9 @@ struct HeliosHighResolutionPoint {
 class UdpBackend final : public LaserBackend {
 public:
   UdpBackend(std::string host, unsigned short port);
+  ~UdpBackend() override;
+  UdpBackend(const UdpBackend&) = delete;
+  UdpBackend& operator=(const UdpBackend&) = delete;
   bool initialize() override;
   bool send_frame(const std::vector<LaserPoint>& points, double scan_rate) override;
   bool blackout() override;
@@ -27,7 +30,9 @@ private:
 class HeliosBackend final : public LaserBackend {
 public:
   explicit HeliosBackend(std::string library_path);
-  ~HeliosBackend() override;
+  ~HeliosBackend() override;  // blacks out, then closes the DAC
+  HeliosBackend(const HeliosBackend&) = delete;
+  HeliosBackend& operator=(const HeliosBackend&) = delete;
   bool initialize() override;
   bool send_frame(const std::vector<LaserPoint>& points, double scan_rate) override;
   bool blackout() override;
@@ -36,16 +41,20 @@ private:
   void* library_{nullptr};
   int device_{0};
   using OpenDevices = int (*)();
-  using GetStatus = int (*)(int);
+  using GetStatus = int (*)(unsigned int);
   using WriteFrameHighResolution = int (*)(
       unsigned int, int, std::uint8_t, detail::HeliosHighResolutionPoint*, int);
-  using CloseDevices = void (*)();
+  using CloseDevices = int (*)();
+  using DeviceCommand = int (*)(unsigned int);
+  using SetShutter = int (*)(unsigned int, bool);
   OpenDevices open_devices_{nullptr};
   GetStatus get_status_{nullptr};
   bool initialized_{false};
   double previous_frame_seconds_{0.0};
   WriteFrameHighResolution write_frame_high_resolution_{nullptr};
   CloseDevices close_devices_{nullptr};
+  DeviceCommand stop_{nullptr};
+  SetShutter set_shutter_{nullptr};
 };
 
 }  // namespace laser_projection
