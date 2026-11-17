@@ -113,17 +113,35 @@ std::vector<Polyline> turn_arrow(double turn, const TurnArrowStyle& style) {
   const double side = turn >= 0.0 ? 1.0 : -1.0;
   const double sweep = std::clamp(std::abs(turn), kPi / 4, kPi);
   const int steps = std::max(4, static_cast<int>(std::ceil(sweep / (kPi / 18))));  // 10 deg
+  // Lateral extent is r(1 - cos sweep); shift by half of it to centre the arrow.
+  const double shift = -side * 0.5 * style.radius * (1.0 - std::cos(sweep));
   Polyline arc;
   for (int i = 0; i <= steps; ++i) {
     const double a = sweep * i / steps;
     arc.push_back({style.start_x + style.radius * std::sin(a),
-                   side * style.radius * (1.0 - std::cos(a)), 0.0});
+                   shift + side * style.radius * (1.0 - std::cos(a)), 0.0});
   }
   const Point2D tip{arc.back().x, arc.back().y};
   const Point2D heading{std::cos(sweep), side * std::sin(sweep)};
   auto shapes = arrow_head(tip, heading, style.head);
   shapes.insert(shapes.begin(), std::move(arc));
   return shapes;
+}
+
+double resolve_turn(std::optional<double> path_turn, std::optional<VelocityCommand> command,
+                    double previous_turn) {
+  constexpr double kSpinYawRate = 0.1;     // rad/s: robot is clearly rotating
+  constexpr double kSpinMaxSpeed = 0.05;   // m/s: ...without really driving forward
+  constexpr double kBehind = 5 * kPi / 6;  // 150 deg: path points (nearly) behind
+  const double turn = path_turn.value_or(0.0);
+  const bool rotating = command && std::abs(command->angular) > kSpinYawRate;
+  if (rotating && std::abs(command->linear) < kSpinMaxSpeed)  // turning on the spot
+    return std::copysign(std::max(std::abs(turn), kPi / 2), command->angular);
+  if (std::abs(turn) > kBehind) {
+    if (rotating) return std::copysign(std::abs(turn), command->angular);
+    if (previous_turn != 0.0) return std::copysign(std::abs(turn), previous_turn);
+  }
+  return turn;
 }
 
 Polyline stop_line(const Polyline& path, double width) {

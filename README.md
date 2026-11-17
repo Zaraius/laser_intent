@@ -59,8 +59,8 @@ drawn through the calibration; `~/debug_path` in RViz shows exactly what is draw
 
 | Parameter | Default | Effect |
 |---|---|---|
-| `path_style` | `rails` | `rails` (robot width), `chevrons` (">" flowing along the path at `chevron_speed`), `none` |
-| `turn_arrow` | `false` | Curved arrow ahead of the robot when the path heading `turn_lookahead` (1.0 m) ahead differs by more than `turn_threshold_deg` (30); sweep follows the turn up to a U-turn. `turn_arrow_x`, `turn_arrow_radius` size it. |
+| `path_style` | `rails` | `rails` (robot width), `chevrons` (">" of `chevron_size` 0.18 m every `chevron_spacing` 0.35 m, flowing at `chevron_speed`), `none` |
+| `turn_arrow` | `false` | Curved arrow ahead of the robot when the path heading `turn_lookahead` (1.0 m) ahead differs by more than `turn_threshold_deg` (30); curls left for counter-clockwise, right for clockwise; sweep follows the turn up to a U-turn. When the robot turns on the spot or the path points behind it, the direction comes from the yaw rate on `cmd_vel_topic` (`/cmd_vel`). `turn_arrow_x` (1.0 m), `turn_arrow_radius` (0.375 m) size it. |
 | `stop_line` | `false` | Bar across the goal once it is within `stop_line_range` (2.5 m) |
 
 Chevrons animate only with `render_rate_hz > 0`. The turn arrow's default size fits

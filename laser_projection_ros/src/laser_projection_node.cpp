@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <exception>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sstream>
@@ -69,7 +70,7 @@ public:
     stop_line_ = declare_parameter("stop_line", false);
     stop_line_range_ = declare_number("stop_line_range", 2.5);
     chevron_spacing_ = declare_number("chevron_spacing", 0.35);
-    chevron_size_ = declare_number("chevron_size", 0.15);
+    chevron_size_ = declare_number("chevron_size", 0.18);
     chevron_speed_ = declare_number("chevron_speed", 0.4);
     if (!(turn_lookahead_ > 0.0) || !(turn_threshold_ > 0.0) || !(turn_style_.radius > 0.0) ||
         !(chevron_spacing_ > 0.0) || !(chevron_size_ > 0.0))
@@ -179,6 +180,14 @@ public:
           color_g_ = static_cast<int>(std::clamp(message->g, 0.0f, 1.0f) * 255.0f);
           color_b_ = static_cast<int>(std::clamp(message->b, 0.0f, 1.0f) * 255.0f);
           if (last_path_ && !continuous()) render_path(*last_path_, false);
+        });
+    // The velocity actually sent to the base: its yaw rate tells which way the robot
+    // will rotate when the path alone cannot (turning on the spot, goal behind).
+    cmd_vel_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+        declare_parameter("cmd_vel_topic", std::string("/cmd_vel")), rclcpp::QoS(1),
+        [this](const geometry_msgs::msg::Twist::SharedPtr message) {
+          last_command_ = laser_projection::VelocityCommand{message->linear.x, message->angular.z};
+          last_command_received_ = std::chrono::steady_clock::now();
         });
     command_sub_ = create_subscription<std_msgs::msg::String>(
         "/laser_command", rclcpp::QoS(10),
@@ -414,8 +423,12 @@ private:
     }
     if (turn_arrow_) {
       // Hysteresis: appear above the threshold, disappear below 60% of it (no flicker).
-      const auto heading = laser_projection::heading_ahead(path, turn_lookahead_);
-      const double turn = heading.value_or(0.0);
+      std::optional<laser_projection::VelocityCommand> command;
+      if (std::chrono::steady_clock::now() - last_command_received_ < std::chrono::milliseconds(500))
+        command = last_command_;
+      const double turn = laser_projection::resolve_turn(
+          laser_projection::heading_ahead(path, turn_lookahead_), command, last_turn_);
+      if (turn != 0.0) last_turn_ = turn;
       turn_shown_ = std::abs(turn) > (turn_shown_ ? 0.6 : 1.0) * turn_threshold_;
       if (turn_shown_)
         for (auto& shape : laser_projection::turn_arrow(turn, turn_style_))
@@ -440,6 +453,10 @@ private:
   std::string path_style_{"rails"};
   bool turn_arrow_{false};
   bool turn_shown_{false};
+  double last_turn_{0.0};
+  laser_projection::VelocityCommand last_command_;
+  std::chrono::steady_clock::time_point last_command_received_{};
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_;
   double turn_lookahead_{1.0};
   double turn_threshold_{0.5};
   laser_projection::TurnArrowStyle turn_style_;

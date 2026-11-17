@@ -69,27 +69,50 @@ TEST(Indicators, RailsAreOffsetEitherSide) {
   EXPECT_EQ(rails({{0, 0, 0}, {1, 0, 0}}, 0.0).size(), 1u);
 }
 
-TEST(Indicators, TurnArrowBendsTheRightWayAndEndsWithAHead) {
+TEST(Indicators, TurnArrowCurlsTheWayTheRobotTurnsAndIsCentred) {
   TurnArrowStyle style;
-  const auto left = turn_arrow(kPi / 2, style);
-  ASSERT_EQ(left.size(), 2u);  // arc + head
+  const double r = style.radius;
+  const auto left = turn_arrow(kPi / 2, style);  // counter-clockwise
+  ASSERT_EQ(left.size(), 2u);                    // arc + head
   const auto& arc = left[0];
+  // 90 deg: lateral extent r, centred -> starts r/2 right, ends r/2 left of centre.
   EXPECT_NEAR(arc.front().x, style.start_x, 1e-9);
-  EXPECT_NEAR(arc.front().y, 0.0, 1e-9);
-  EXPECT_NEAR(arc.back().x, style.start_x + style.radius, 1e-9);
-  EXPECT_NEAR(arc.back().y, style.radius, 1e-9);
+  EXPECT_NEAR(arc.front().y, -r / 2, 1e-9);
+  EXPECT_NEAR(arc.back().x, style.start_x + r, 1e-9);
+  EXPECT_NEAR(arc.back().y, r / 2, 1e-9);
   // Head tip is the arc end; arms trail behind it (lower y for a left-pointing tip).
   EXPECT_NEAR(left[1][1].y, arc.back().y, 1e-9);
   EXPECT_LT(left[1][0].y, arc.back().y);
 
-  const auto right = turn_arrow(-kPi / 2, style);
-  EXPECT_NEAR(right[0].back().y, -style.radius, 1e-9);
+  const auto right = turn_arrow(-kPi / 2, style);  // clockwise: mirror image
+  for (std::size_t i = 0; i < arc.size(); ++i) {
+    EXPECT_NEAR(right[0][i].x, arc[i].x, 1e-9);
+    EXPECT_NEAR(right[0][i].y, -arc[i].y, 1e-9);
+  }
 
   const auto u_turn = turn_arrow(kPi, style);  // ends pointing back towards the robot
+  EXPECT_NEAR(u_turn[0].front().y, -r, 1e-9);
   EXPECT_NEAR(u_turn[0].back().x, style.start_x, 1e-9);
-  EXPECT_NEAR(u_turn[0].back().y, 2 * style.radius, 1e-9);
+  EXPECT_NEAR(u_turn[0].back().y, r, 1e-9);
   EXPECT_NEAR(turn_arrow(0.1)[0].back().y, turn_arrow(kPi / 4)[0].back().y, 1e-9)
       << "small turns are drawn as at least 45 degrees";
+}
+
+TEST(Indicators, ResolveTurnUsesYawRateWhenThePathCannotTell) {
+  const VelocityCommand spin_ccw{0.0, 0.4}, spin_cw{0.0, -0.4}, drive{0.4, 0.0};
+  // Normal driving: the path decides.
+  EXPECT_NEAR(resolve_turn(kPi / 3, drive, 0.0), kPi / 3, 1e-9);
+  EXPECT_NEAR(resolve_turn(-kPi / 3, std::nullopt, 0.0), -kPi / 3, 1e-9);
+  // Rotating on the spot: direction from the command, at least a quarter turn shown.
+  EXPECT_NEAR(resolve_turn(0.1, spin_cw, 0.0), -kPi / 2, 1e-9);
+  EXPECT_NEAR(resolve_turn(-0.1, spin_ccw, 0.0), kPi / 2, 1e-9);
+  EXPECT_NEAR(resolve_turn(std::nullopt, spin_ccw, 0.0), kPi / 2, 1e-9);
+  // Path behind the robot (+-180 sign is arbitrary): command, else previous sign.
+  const double behind = 0.95 * kPi;
+  EXPECT_NEAR(resolve_turn(behind, VelocityCommand{0.1, -0.3}, 0.0), -behind, 1e-9);
+  EXPECT_NEAR(resolve_turn(behind, std::nullopt, -1.0), -behind, 1e-9);
+  EXPECT_NEAR(resolve_turn(-behind, std::nullopt, 1.0), behind, 1e-9);
+  EXPECT_NEAR(resolve_turn(behind, std::nullopt, 0.0), behind, 1e-9);
 }
 
 TEST(Indicators, DefaultTurnArrowsFitTheRobotsProjectableArea) {

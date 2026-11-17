@@ -34,14 +34,25 @@ std::vector<Polyline> rails(const Polyline& path, double width);
 std::optional<double> heading_ahead(const Polyline& path, double lookahead);
 
 struct TurnArrowStyle {
-  double start_x{1.3};   // where the arc starts, straight ahead of the robot (m)
-  double radius{0.25};   // arc radius (m)
-  double head{0.08};     // arrowhead arm length (m)
+  double start_x{1.0};   // where the arc starts, ahead of the robot (m)
+  double radius{0.375};  // arc radius (m)
+  double head{0.12};     // arrowhead arm length (m)
 };
-// Curved arrow starting straight ahead and bending by `turn` radians (+ = left).
-// The sweep is |turn| clamped to [45, 180] degrees, so a U-turn looks different
-// from a 90 degree turn.
+// Curved arrow bending by `turn` radians: + = left / counter-clockwise (curls left),
+// - = right / clockwise (curls right). The sweep is |turn| clamped to [45, 180]
+// degrees, so a U-turn looks different from a 90 degree turn. The arrow is centred
+// sideways on the robot's centreline so even a U-turn fits the narrow near field.
 std::vector<Polyline> turn_arrow(double turn, const TurnArrowStyle& style = {});
+
+// Robot velocity command (base_link): forward m/s and yaw rate rad/s (+ = left / CCW).
+struct VelocityCommand { double linear{}; double angular{}; };
+
+// The turn to show (radians, + = left/CCW). Normally the path heading ahead, but the
+// path cannot tell the direction when the robot rotates in place or the path points
+// behind it (near +-180 deg its sign flips arbitrarily), so then the sign of the
+// commanded yaw rate is used; with no command, `previous_turn`'s sign is kept.
+double resolve_turn(std::optional<double> path_turn, std::optional<VelocityCommand> command,
+                    double previous_turn);
 
 // A bar across the end of the path ("I will stop here"), `width` metres long.
 Polyline stop_line(const Polyline& path, double width);
