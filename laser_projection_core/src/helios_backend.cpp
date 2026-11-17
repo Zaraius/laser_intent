@@ -38,8 +38,18 @@ bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double sca
     std::fprintf(stderr, "[HeliosBackend] Cannot send frame: backend is uninitialized or frame is empty\n");
     return false;
   }
-  if (!std::isfinite(scan_rate) || scan_rate <= 0.0) {
-    std::fprintf(stderr, "[HeliosBackend] Cannot send frame: invalid scan rate %.3f\n", scan_rate);
+  // Outside these limits the SDK silently resamples the frame instead of failing.
+  constexpr double min_pps = 7.0, max_pps = 65535.0;
+  constexpr std::size_t max_points = 4095;
+  if (!std::isfinite(scan_rate) || scan_rate < min_pps || scan_rate > max_pps) {
+    std::fprintf(stderr, "[HeliosBackend] Cannot send frame: scan rate %.3f outside [7, 65535]\n",
+                 scan_rate);
+    return false;
+  }
+  if (points.size() > max_points) {
+    std::fprintf(stderr,
+                 "[HeliosBackend] Cannot send frame: %zu points exceeds the DAC limit of %zu; "
+                 "increase point spacing\n", points.size(), max_points);
     return false;
   }
   std::vector<detail::HeliosHighResolutionPoint> frame;
@@ -56,8 +66,12 @@ bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double sca
                      channel(point.color.g), channel(point.color.b)});
   }
   if (get_status_) {
+    // The DAC only accepts a new frame once the one playing now ends, so wait for
+    // the previous frame's duration plus USB slack.
     const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(100);
+                          std::chrono::milliseconds(100) +
+                          std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::duration<double>(previous_frame_seconds_));
     int status = get_status_(device_);
     int status_errors = 0;
     while (status != 1) {
@@ -87,6 +101,7 @@ bool HeliosBackend::send_frame(const std::vector<LaserPoint>& points, double sca
                  result, frame.size(), scan_rate);
     return false;
   }
+  previous_frame_seconds_ = static_cast<double>(frame.size()) / scan_rate;
   return true;
 }
 

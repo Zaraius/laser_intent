@@ -43,6 +43,7 @@ private:
   OpenDevices open_devices_{nullptr};
   GetStatus get_status_{nullptr};
   bool initialized_{false};
+  double previous_frame_seconds_{0.0};
   WriteFrameHighResolution write_frame_high_resolution_{nullptr};
   CloseDevices close_devices_{nullptr};
 };

@@ -519,7 +519,15 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
     backend_->blackout();
     return false;
   }
-  return backend_->send_frame(last_frame_, scan_rate);
+  return send_or_blackout(scan_rate);
+}
+
+bool Projector::send_or_blackout(double scan_rate) {
+  if (backend_->send_frame(last_frame_, scan_rate)) return true;
+  // A failed write leaves the DAC playing its previous frame; blank it instead.
+  last_frame_.clear();
+  backend_->blackout();
+  return false;
 }
 
 bool Projector::show_raw_frame(const std::vector<LaserPoint>& points, Color color,
@@ -547,7 +555,7 @@ bool Projector::show_raw_frame(const std::vector<LaserPoint>& points, double sca
   last_frame_ = points;
   for (auto& point : last_frame_)
     if (point.blank) point.color = {0, 0, 0};
-  return backend_->send_frame(last_frame_, scan_rate);
+  return send_or_blackout(scan_rate);
 }
 
 }  // namespace laser_projection

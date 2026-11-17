@@ -97,6 +97,7 @@ public:
   bool show_raw_frame(const std::vector<LaserPoint>& points, double scan_rate = 15000.0);
   const std::vector<LaserPoint>& last_frame() const { return last_frame_; }
 private:
+  bool send_or_blackout(double scan_rate);
   std::shared_ptr<const ProjectionSurface> surface_;
   std::shared_ptr<LaserBackend> backend_;
   Calibration calibration_;

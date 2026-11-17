@@ -14,13 +14,18 @@ extern "C" std::uint16_t FakeHeliosFrameValue(int index, int channel);
 class TestBackend final : public LaserBackend {
 public:
   bool initialize() override { return true; }
-  bool send_frame(const std::vector<LaserPoint>& p, double) override { frame = p; return true; }
+  bool send_frame(const std::vector<LaserPoint>& p, double) override {
+    if (fail_send) return false;
+    frame = p;
+    return true;
+  }
   bool blackout() override {
     ++blackout_count;
     return true;
   }
   std::vector<LaserPoint> frame;
   int blackout_count{};
+  bool fail_send{false};
 };
 
 TEST(Core, PlaneIntersectionAndHeight) {
@@ -382,4 +387,25 @@ TEST(Helios, RawCoordinatesUseHighResolutionFieldWithoutWrapping) {
   EXPECT_EQ(FakeHeliosFrameValue(9, 0), 65535);
   EXPECT_EQ(FakeHeliosFrameValue(9, 1), 65535);
   EXPECT_EQ(FakeHeliosFrameValue(9, 2), 0);
+}
+
+TEST(Core, FailedSendBlacksOutInsteadOfLeavingOldFrame) {
+  auto backend = std::make_shared<TestBackend>();
+  Projector projector(std::make_shared<PlaneSurface>(), backend);
+  backend->fail_send = true;
+  EXPECT_FALSE(projector.show_path({{0, 0, 0}, {1, 0, 0}}, {{0, 0, 1}, {}}));
+  EXPECT_EQ(backend->blackout_count, 1);
+  EXPECT_TRUE(projector.last_frame().empty());
+}
+
+TEST(Helios, RejectsFramesTheSdkWouldSilentlyResample) {
+  HeliosBackend backend(FAKE_HELIOS_LIBRARY);
+  ASSERT_TRUE(backend.initialize());
+  std::vector<LaserPoint> points(4095, {0.0, 0.0, {}, true});
+  EXPECT_TRUE(backend.send_frame(points, 20000.0));
+  points.push_back(points.back());
+  EXPECT_FALSE(backend.send_frame(points, 20000.0));
+  points.resize(10);
+  EXPECT_FALSE(backend.send_frame(points, 70000.0));
+  EXPECT_FALSE(backend.send_frame(points, 5.0));
 }

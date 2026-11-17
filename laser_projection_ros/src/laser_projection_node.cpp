@@ -28,11 +28,19 @@ public:
     path_topic_ = declare_parameter("path_topic", std::string("/plan"));
     projection_frame_ = declare_parameter("projection_frame", std::string("map"));
     projector_frame_ = declare_parameter("projector_frame", std::string("laser_projector"));
-    color_r_ = declare_parameter("color_r", 0);
-    color_g_ = declare_parameter("color_g", 255);
-    color_b_ = declare_parameter("color_b", 0);
+    const auto color_channel = [this](const char* name, int default_value) {
+      const auto value = declare_parameter(name, default_value);
+      if (value < 0 || value > 255)
+        throw std::invalid_argument(std::string(name) + " must be in [0, 255]");
+      return static_cast<int>(value);
+    };
+    color_r_ = color_channel("color_r", 0);
+    color_g_ = color_channel("color_g", 255);
+    color_b_ = color_channel("color_b", 0);
     color_topic_ = declare_parameter("color_topic", std::string("/laser_color"));
     point_spacing_ = declare_parameter("point_spacing", 0.05);
+    if (!std::isfinite(point_spacing_) || point_spacing_ <= 0.0)
+      throw std::invalid_argument("point_spacing must be finite and positive");
     robot_width_ = declare_parameter("robot_width", 0.0);
     if (!std::isfinite(robot_width_) || robot_width_ < 0.0)
       throw std::invalid_argument("robot_width must be finite and non-negative");
@@ -48,6 +56,10 @@ public:
     declare_parameter("svg_max_points", 500000);
     arrows_ = declare_parameter("arrows", false);
     scan_rate_ = declare_parameter("scan_rate", 20000.0);
+    // Upper bound for your galvo; the Wonsong 20k is rated ~20 kpps at the ILDA 8 deg test.
+    const double max_scan_rate = declare_parameter("max_scan_rate", 30000.0);
+    if (!std::isfinite(scan_rate_) || scan_rate_ <= 0.0 || scan_rate_ > max_scan_rate)
+      throw std::invalid_argument("scan_rate must be positive and <= max_scan_rate");
     surface_z_ = declare_parameter("surface_z", 0.0);
     backend_name_ = declare_parameter("backend", std::string("udp"));
     const auto corner_values = declare_parameter<std::vector<double>>(
@@ -107,6 +119,11 @@ public:
     color_sub_ = create_subscription<std_msgs::msg::ColorRGBA>(
         color_topic_, rclcpp::QoS(10),
         [this](const std_msgs::msg::ColorRGBA::SharedPtr message) {
+          if (!std::isfinite(message->r) || !std::isfinite(message->g) ||
+              !std::isfinite(message->b)) {
+            RCLCPP_WARN(get_logger(), "Ignoring non-finite laser color");
+            return;
+          }
           color_r_ = static_cast<int>(std::clamp(message->r, 0.0f, 1.0f) * 255.0f);
           color_g_ = static_cast<int>(std::clamp(message->g, 0.0f, 1.0f) * 255.0f);
           color_b_ = static_cast<int>(std::clamp(message->b, 0.0f, 1.0f) * 255.0f);
@@ -449,8 +466,10 @@ private:
       }
       marker_pub_->publish(marker);
     } catch (const tf2::TransformException& error) {
+      // Never leave an old frame playing when the current one cannot be computed.
+      projector_->blackout();
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                           "Could not transform path: %s", error.what());
+                           "Could not transform path (laser blacked out): %s", error.what());
     }
   }
 
