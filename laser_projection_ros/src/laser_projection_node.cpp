@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -37,10 +38,10 @@ public:
     color_g_ = color_channel("color_g", 255);
     color_b_ = color_channel("color_b", 0);
     color_topic_ = declare_parameter("color_topic", std::string("/laser_color"));
-    point_spacing_ = declare_parameter("point_spacing", 0.05);
+    point_spacing_ = declare_number("point_spacing", 0.05);
     if (!std::isfinite(point_spacing_) || point_spacing_ <= 0.0)
       throw std::invalid_argument("point_spacing must be finite and positive");
-    robot_width_ = declare_parameter("robot_width", 0.0);
+    robot_width_ = declare_number("robot_width", 0.0);
     if (!std::isfinite(robot_width_) || robot_width_ < 0.0)
       throw std::invalid_argument("robot_width must be finite and non-negative");
     declare_parameter("svg_bottom_left_x", -1.0);
@@ -54,12 +55,22 @@ public:
     declare_parameter("svg_point_spacing", 0.05);
     declare_parameter("svg_max_points", 500000);
     arrows_ = declare_parameter("arrows", false);
-    scan_rate_ = declare_parameter("scan_rate", 20000.0);
+    scan_rate_ = declare_number("scan_rate", 20000.0);
     // Upper bound for your galvo; the Wonsong 20k is rated ~20 kpps at the ILDA 8 deg test.
-    const double max_scan_rate = declare_parameter("max_scan_rate", 30000.0);
+    const double max_scan_rate = declare_number("max_scan_rate", 30000.0);
     if (!std::isfinite(scan_rate_) || scan_rate_ <= 0.0 || scan_rate_ > max_scan_rate)
       throw std::invalid_argument("scan_rate must be positive and <= max_scan_rate");
     backend_name_ = declare_parameter("backend", std::string("udp"));
+    // 0 = draw each /plan once, transformed at its own stamp (original behaviour).
+    // >0 = re-draw the latest path at this rate with the latest TF, so the drawing
+    // stays put on the floor while the robot moves.
+    render_rate_hz_ = declare_number("render_rate_hz", 0.0);
+    if (!std::isfinite(render_rate_hz_) || render_rate_hz_ < 0.0 || render_rate_hz_ > 100.0)
+      throw std::invalid_argument("render_rate_hz must be in [0, 100]");
+    path_timeout_ = declare_number("path_timeout", 3.0);
+    tf_max_age_ = declare_number("tf_max_age", 0.5);
+    if (!(path_timeout_ > 0.0) || !(tf_max_age_ > 0.0))
+      throw std::invalid_argument("path_timeout and tf_max_age must be positive");
     const auto corner_values = declare_parameter<std::vector<double>>(
         "calibration_surface_corners", std::vector<double>{});
     const auto mirror_bounds = declare_parameter<std::vector<double>>(
@@ -116,7 +127,8 @@ public:
         path_topic_, rclcpp::QoS(1),
         [this](const nav_msgs::msg::Path::SharedPtr message) {
           last_path_received_ = std::chrono::steady_clock::now();
-          path_callback(message);
+          last_path_ = message;
+          render_path(*message, continuous());
         });
     color_sub_ = create_subscription<std_msgs::msg::ColorRGBA>(
         color_topic_, rclcpp::QoS(10),
@@ -129,28 +141,44 @@ public:
           color_r_ = static_cast<int>(std::clamp(message->r, 0.0f, 1.0f) * 255.0f);
           color_g_ = static_cast<int>(std::clamp(message->g, 0.0f, 1.0f) * 255.0f);
           color_b_ = static_cast<int>(std::clamp(message->b, 0.0f, 1.0f) * 255.0f);
-          if (last_path_) path_callback(last_path_);
+          if (last_path_ && !continuous()) render_path(*last_path_, false);
         });
     command_sub_ = create_subscription<std_msgs::msg::String>(
         "/laser_command", rclcpp::QoS(10),
         std::bind(&LaserProjectionNode::command_callback, this, std::placeholders::_1));
     marker_pub_ = create_publisher<visualization_msgs::msg::Marker>("~/debug_path", 10);
+    if (continuous())
+      render_timer_ = create_wall_timer(
+          std::chrono::duration<double>(1.0 / render_rate_hz_), [this]() {
+            if (last_path_ && path_is_fresh()) render_path(*last_path_, true);
+          });
     path_timeout_timer_ = create_wall_timer(std::chrono::milliseconds(250), [this]() {
-      if (!last_path_ ||
-          std::chrono::steady_clock::now() - last_path_received_ <
-              std::chrono::seconds(3))
-        return;
+      if (!last_path_ || path_is_fresh()) return;
       if (!projector_->blackout()) {
         RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
                               "Failed to send stale-path blackout; will retry");
         return;
       }
       last_path_.reset();
-      RCLCPP_INFO(get_logger(), "No path received for 3 seconds; laser blacked out");
+      RCLCPP_INFO(get_logger(), "No path received for %.1f s; laser blacked out", path_timeout_);
     });
   }
 
 private:
+  // Accepts both `-p name:=30` (integer) and `-p name:=30.0` (double); plain
+  // declare_parameter<double> rejects the integer form.
+  double declare_number(const std::string& name, double default_value) {
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.dynamic_typing = true;
+    const auto value =
+        declare_parameter(name, rclcpp::ParameterValue(default_value), descriptor);
+    if (value.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER)
+      return static_cast<double>(value.get<std::int64_t>());
+    if (value.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE)
+      throw std::invalid_argument("parameter '" + name + "' must be a number");
+    return value.get<double>();
+  }
+
   // ponytail: accept a tiny literal command grammar until Nav2 paths drive shapes.
   void command_callback(const std_msgs::msg::String::SharedPtr message) {
     std::istringstream command(message->data);
@@ -248,98 +276,80 @@ private:
     RCLCPP_WARN(get_logger(), "Use 'raw <x> <y>', 'svg <path>', or 'clear'");
   }
 
-  void path_callback(const nav_msgs::msg::Path::SharedPtr message) {
-    const auto processing_started = std::chrono::steady_clock::now();
-    try {
-      if (message->header.frame_id.empty()) {
-        RCLCPP_WARN(get_logger(), "Ignoring path with empty header.frame_id");
-        last_path_.reset();
-        if (!projector_->blackout())
-          RCLCPP_ERROR(get_logger(), "Failed to blackout after receiving an invalid path");
-        return;
-      }
-      RCLCPP_DEBUG(get_logger(), "Received path with %zu poses in frame '%s'",
-                   message->poses.size(), message->header.frame_id.c_str());
-      last_path_ = message;
-      if (!projector_->has_surface_calibration()) {
-        projector_->blackout();
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-                             "Ignoring path: no calibration_surface_corners loaded");
-        return;
-      }
-      std::vector<laser_projection::Point3D> path;
-      path.reserve(message->poses.size());
-      for (const auto& pose : message->poses) {
-        auto pose_with_frame = pose;
-        if (pose_with_frame.header.frame_id.empty())
-          pose_with_frame.header.frame_id = message->header.frame_id;
-        geometry_msgs::msg::PoseStamped transformed;
-        tf_buffer_.transform(pose_with_frame, transformed, projection_frame_,
-                             tf2::durationFromSec(0.05));
-        path.push_back({transformed.pose.position.x, transformed.pose.position.y,
-                        transformed.pose.position.z});
-      }
-      if (!path.empty()) {
-        double min_x = path.front().x;
-        double max_x = path.front().x;
-        double min_y = path.front().y;
-        double max_y = path.front().y;
-        for (const auto& point : path) {
-          min_x = std::min(min_x, point.x);
-          max_x = std::max(max_x, point.x);
-          min_y = std::min(min_y, point.y);
-          max_y = std::max(max_y, point.y);
-        }
-        RCLCPP_DEBUG(get_logger(),
-                     "Transformed path to '%s': %zu poses, x=[%.3f, %.3f], "
-                     "y=[%.3f, %.3f]",
-                     projection_frame_.c_str(), path.size(), min_x, max_x,
-                     min_y, max_y);
-      }
-      laser_projection::PathOptions options;
-      options.color = {static_cast<unsigned char>(color_r_),
-                       static_cast<unsigned char>(color_g_),
-                       static_cast<unsigned char>(color_b_)};
-      options.point_spacing = point_spacing_;
-      options.arrows = arrows_;
-      options.robot_width = robot_width_;
-      const bool sent = projector_->show_path(path, options, scan_rate_);
-      if (!sent) {
-        RCLCPP_WARN_THROTTLE(
-            get_logger(), *get_clock(), 2000,
-            "Path projection/frame send failed for %zu transformed poses; "
-            "check calibration bounds and backend errors",
-            path.size());
-      } else {
-        RCLCPP_DEBUG(get_logger(), "Path frame sent successfully");
-      }
-      const auto elapsed =
-          std::chrono::steady_clock::now() - processing_started;
-      RCLCPP_DEBUG(get_logger(), "Path callback completed in %.1f ms",
-                   std::chrono::duration<double, std::milli>(elapsed).count());
+  bool continuous() const { return render_rate_hz_ > 0.0; }
 
-      visualization_msgs::msg::Marker marker;
-      marker.header.frame_id = projection_frame_;
-      marker.header.stamp = now();
-      marker.ns = "laser_projection";
-      marker.id = 0;
-      marker.type = visualization_msgs::msg::Marker::LINE_STRIP;
-      marker.action = visualization_msgs::msg::Marker::ADD;
-      marker.scale.x = 0.03;
-      marker.color.g = 1.0;
-      marker.color.a = 1.0;
-      for (const auto& point : path) {
-        geometry_msgs::msg::Point p;
-        p.x = point.x; p.y = point.y; p.z = point.z;
-        marker.points.push_back(p);
-      }
-      marker_pub_->publish(marker);
+  bool path_is_fresh() const {
+    return std::chrono::steady_clock::now() - last_path_received_ <
+           std::chrono::duration<double>(path_timeout_);
+  }
+
+  void blackout_with_warning(const std::string& reason) {
+    projector_->blackout();
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Laser blacked out: %s",
+                         reason.c_str());
+  }
+
+  // Transforms the path into projection_frame with ONE transform and draws it.
+  // use_latest_tf: latest robot pose (continuous mode) vs. the path's own stamp.
+  // Every failure ends in blackout so an outdated frame is never left playing.
+  void render_path(const nav_msgs::msg::Path& message, bool use_latest_tf) {
+    if (!projector_->has_surface_calibration())
+      return blackout_with_warning("path ignored, no calibration_surface_corners loaded");
+    const auto& frame = message.header.frame_id;
+    const bool mixed_frames = std::any_of(
+        message.poses.begin(), message.poses.end(), [&frame](const auto& pose) {
+          return !pose.header.frame_id.empty() && pose.header.frame_id != frame;
+        });
+    if (frame.empty() || mixed_frames)
+      return blackout_with_warning("path has empty or mixed frame_ids");
+    geometry_msgs::msg::TransformStamped transform;
+    try {
+      transform = use_latest_tf
+          ? tf_buffer_.lookupTransform(projection_frame_, frame, tf2::TimePointZero)
+          : tf_buffer_.lookupTransform(projection_frame_, frame,
+                                       tf2_ros::fromMsg(message.header.stamp),
+                                       tf2::durationFromSec(0.05));
     } catch (const tf2::TransformException& error) {
-      // Never leave an old frame playing when the current one cannot be computed.
-      projector_->blackout();
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                           "Could not transform path (laser blacked out): %s", error.what());
+      return blackout_with_warning(std::string("TF lookup failed: ") + error.what());
     }
+    // A stamp of 0 means a purely static chain (e.g. path already in base_link).
+    const rclcpp::Time tf_stamp(transform.header.stamp, get_clock()->get_clock_type());
+    if (use_latest_tf && tf_stamp.nanoseconds() != 0 &&
+        (now() - tf_stamp).seconds() > tf_max_age_)
+      return blackout_with_warning("latest TF " + projection_frame_ + "<-" + frame +
+                                   " is older than tf_max_age");
+
+    std::vector<laser_projection::Point3D> path;
+    path.reserve(message.poses.size());
+    for (const auto& pose : message.poses) {
+      geometry_msgs::msg::Point point;
+      tf2::doTransform(pose.pose.position, point, transform);
+      path.push_back({point.x, point.y, point.z});
+    }
+    laser_projection::PathOptions options;
+    options.color = {static_cast<unsigned char>(color_r_),
+                     static_cast<unsigned char>(color_g_),
+                     static_cast<unsigned char>(color_b_)};
+    options.point_spacing = point_spacing_;
+    options.arrows = arrows_;
+    options.robot_width = robot_width_;
+    if (!projector_->show_path(path, options, scan_rate_))
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                           "Path of %zu poses not drawn (outside calibrated area, or "
+                           "backend error); laser blacked out", path.size());
+
+    visualization_msgs::msg::Marker marker;
+    marker.header.frame_id = projection_frame_;
+    marker.header.stamp = now();
+    marker.ns = "laser_projection";
+    marker.type = visualization_msgs::msg::Marker::LINE_STRIP;
+    marker.action = visualization_msgs::msg::Marker::ADD;
+    marker.scale.x = 0.03;
+    marker.color.g = 1.0;
+    marker.color.a = 1.0;
+    for (const auto& point : path)
+      marker.points.push_back(geometry_msgs::msg::Point().set__x(point.x).set__y(point.y));
+    marker_pub_->publish(marker);
   }
 
   std::string path_topic_;
@@ -353,6 +363,9 @@ private:
   double point_spacing_{0.05};
   double robot_width_{};
   bool arrows_{false};
+  double render_rate_hz_{};
+  double path_timeout_{3.0};
+  double tf_max_age_{0.5};
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   std::unique_ptr<laser_projection::Projector> projector_;
@@ -360,6 +373,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::ColorRGBA>::SharedPtr color_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr command_sub_;
   rclcpp::TimerBase::SharedPtr path_timeout_timer_;
+  rclcpp::TimerBase::SharedPtr render_timer_;
   nav_msgs::msg::Path::SharedPtr last_path_;
   std::chrono::steady_clock::time_point last_path_received_{};
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
@@ -367,7 +381,15 @@ private:
 
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<LaserProjectionNode>());
+  int exit_code = 0;
+  try {
+    // The node (and its laser backend) is destroyed before shutdown, also when an
+    // exception escapes, so the backend destructor always blacks out the DAC.
+    rclcpp::spin(std::make_shared<LaserProjectionNode>());
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "laser_projection_node: %s\n", error.what());
+    exit_code = 1;
+  }
   rclcpp::shutdown();
-  return 0;
+  return exit_code;
 }
