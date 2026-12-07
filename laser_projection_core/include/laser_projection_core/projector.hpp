@@ -46,6 +46,26 @@ private:
   bool fitted_{false};
 };
 
+// How colour/brightness reaches the laser.
+//   Analog: channel values are scaled by brightness and sent as-is
+//           (for analog-modulated drivers).
+//   Pwm:    every lit point is sent fully on (255) or off (0) per channel; the share of
+//           points that are on equals channel/255 * brightness. For TTL (on/off) drivers,
+//           which ignore intermediate levels.
+enum class ColorModulation { Analog, Pwm };
+
+struct Modulation {
+  ColorModulation mode{ColorModulation::Analog};
+  double brightness{1.0};  // 0.0 .. 1.0
+  int pwm_run_length{1};   // >1 switches in runs of N points, for drivers too slow for 1-point pulses
+};
+
+// Applies `modulation` to a frame in place; blank points are left untouched.
+// Pwm uses per-channel error diffusion so on-points are spread as evenly as possible
+// (0.5 -> on, off, on, off). It restarts every frame, so a repeated frame shows a
+// stable pattern.
+void modulate_frame(std::vector<LaserPoint>& frame, const Modulation& modulation);
+
 struct PathOptions {
   Color color{0, 255, 0};
   double point_spacing{0.05};
@@ -70,12 +90,20 @@ public:
   bool show_raw_frame(const std::vector<LaserPoint>& points, Color color, double scan_rate = 15000.0);
   // Sends raw points with their individual colors; x/y must be in [-1, 1].
   bool show_raw_frame(const std::vector<LaserPoint>& points, double scan_rate = 15000.0);
+  // Brightness/PWM applied to every frame sent from now on (paths, SVG, raw frames).
+  void set_modulation(Modulation modulation) { modulation_ = modulation; }
+  const Modulation& modulation() const { return modulation_; }
+  // Re-sends the current frame with the current modulation (e.g. after a brightness
+  // change). Returns false if nothing is being shown.
+  bool resend(double scan_rate);
+  // The frame as drawn, before brightness/PWM modulation.
   const std::vector<LaserPoint>& last_frame() const { return last_frame_; }
 private:
   bool send_or_blackout(double scan_rate);
   std::shared_ptr<LaserBackend> backend_;
   Calibration2D surface_calibration_;
   std::vector<LaserPoint> last_frame_;
+  Modulation modulation_;
 };
 
 }  // namespace laser_projection

@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <std_msgs/msg/color_rgba.hpp>
+#include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <stdexcept>
 #include <utility>
@@ -41,6 +42,21 @@ public:
     color_g_ = color_channel("color_g", 255);
     color_b_ = color_channel("color_b", 0);
     color_topic_ = declare_parameter("color_topic", std::string("/laser_color"));
+    // Brightness for TTL (on/off) laser drivers: pwm sends each lit point fully on or
+    // off and sets brightness by the share of on-points; analog scales the colour values.
+    const auto modulation_mode = declare_parameter("color_modulation", std::string("pwm"));
+    if (modulation_mode != "pwm" && modulation_mode != "analog")
+      throw std::invalid_argument("color_modulation must be pwm or analog");
+    modulation_.mode = modulation_mode == "pwm" ? laser_projection::ColorModulation::Pwm
+                                                : laser_projection::ColorModulation::Analog;
+    modulation_.brightness = declare_number("brightness", 1.0);
+    if (!(modulation_.brightness >= 0.0 && modulation_.brightness <= 1.0))
+      throw std::invalid_argument("brightness must be in [0, 1]");
+    const auto run_length = declare_parameter("pwm_run_length", 1);
+    if (run_length < 1 || run_length > 1000)
+      throw std::invalid_argument("pwm_run_length must be in [1, 1000]");
+    modulation_.pwm_run_length = static_cast<int>(run_length);
+    brightness_topic_ = declare_parameter("brightness_topic", std::string("/laser_brightness"));
     point_spacing_ = declare_number("point_spacing", 0.05);
     if (!std::isfinite(point_spacing_) || point_spacing_ <= 0.0)
       throw std::invalid_argument("point_spacing must be finite and positive");
@@ -155,6 +171,9 @@ public:
     }
     projector_ = std::make_unique<laser_projection::Projector>(
         backend, std::move(surface_calibration));
+    projector_->set_modulation(modulation_);
+    RCLCPP_INFO(get_logger(), "Color modulation %s, brightness %.2f, pwm_run_length %d",
+                modulation_mode.c_str(), modulation_.brightness, modulation_.pwm_run_length);
     if (!projector_->initialize()) {
       RCLCPP_ERROR(get_logger(), "Laser backend failed to initialize");
     } else {
@@ -180,6 +199,18 @@ public:
           color_g_ = static_cast<int>(std::clamp(message->g, 0.0f, 1.0f) * 255.0f);
           color_b_ = static_cast<int>(std::clamp(message->b, 0.0f, 1.0f) * 255.0f);
           if (last_path_ && !continuous()) render_path(*last_path_, false);
+        });
+    brightness_sub_ = create_subscription<std_msgs::msg::Float32>(
+        brightness_topic_, rclcpp::QoS(10),
+        [this](const std_msgs::msg::Float32::SharedPtr message) {
+          if (!std::isfinite(message->data)) {
+            RCLCPP_WARN(get_logger(), "Ignoring non-finite laser brightness");
+            return;
+          }
+          modulation_.brightness = std::clamp(static_cast<double>(message->data), 0.0, 1.0);
+          projector_->set_modulation(modulation_);
+          // Re-send whatever is showing (path, SVG or raw frame) at the new brightness.
+          projector_->resend(scan_rate_);
         });
     // The velocity actually sent to the base: its yaw rate tells which way the robot
     // will rotate when the path alone cannot (turning on the spot, goal behind).
@@ -449,6 +480,8 @@ private:
   std::string path_topic_;
   std::string projection_frame_;
   std::string color_topic_;
+  std::string brightness_topic_;
+  laser_projection::Modulation modulation_;
   std::string backend_name_;
   int color_r_{};
   int color_g_{};
@@ -482,6 +515,7 @@ private:
   std::unique_ptr<laser_projection::Projector> projector_;
   rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr path_sub_;
   rclcpp::Subscription<std_msgs::msg::ColorRGBA>::SharedPtr color_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr brightness_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr command_sub_;
   rclcpp::TimerBase::SharedPtr path_timeout_timer_;
   rclcpp::TimerBase::SharedPtr render_timer_;

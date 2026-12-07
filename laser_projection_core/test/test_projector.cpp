@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <stdexcept>
+#include <string>
 #include <thread>
 
 using namespace laser_projection;
@@ -455,4 +456,132 @@ TEST(Helios, MissingAtStartupConnectsLaterAndRateLimitsScans) {
   FakeHeliosSetPresent(true);
   std::this_thread::sleep_for(std::chrono::milliseconds(60));
   EXPECT_TRUE(backend.send_frame(frame, 20000.0));
+}
+
+// ---- Brightness / PWM modulation ----
+
+static std::vector<LaserPoint> green_points(std::size_t n) {
+  return std::vector<LaserPoint>(n, LaserPoint{0, 0, {0, 255, 0}, false});
+}
+static std::string green_pattern(const std::vector<LaserPoint>& frame) {
+  std::string s;
+  for (const auto& p : frame)
+    s += p.blank ? 'b' : (p.color.g == 255 ? '#' : (p.color.g == 0 ? '.' : '?'));
+  return s;
+}
+static Modulation pwm(double brightness, int run_length = 1) {
+  return {ColorModulation::Pwm, brightness, run_length};
+}
+
+TEST(Modulation, PwmHalfAlternatesAndIsBinary) {
+  auto f = green_points(8);
+  modulate_frame(f, pwm(0.5));
+  EXPECT_EQ(green_pattern(f), "#.#.#.#.");
+}
+
+TEST(Modulation, PwmDutyMatchesBrightnessAndSpreadsEvenly) {
+  auto f = green_points(240);
+  modulate_frame(f, pwm(0.1));
+  const auto p = green_pattern(f);
+  EXPECT_EQ(std::count(p.begin(), p.end(), '#'), 24);
+  EXPECT_EQ(p.substr(0, 20), "....#.........#.....");
+  auto g = green_points(240);
+  modulate_frame(g, pwm(0.75));
+  const auto q = green_pattern(g);
+  EXPECT_EQ(std::count(q.begin(), q.end(), '#'), 180);
+}
+
+TEST(Modulation, PwmTreatsEachChannelValueAsDuty) {
+  std::vector<LaserPoint> f(100, LaserPoint{0, 0, {255, 51, 0}, false});
+  modulate_frame(f, pwm(1.0));
+  int r = 0, g = 0, b = 0;
+  for (const auto& p : f) {
+    r += p.color.r == 255; g += p.color.g == 255; b += p.color.b == 255;
+    EXPECT_TRUE(p.color.g == 0 || p.color.g == 255);
+  }
+  EXPECT_EQ(r, 100);
+  EXPECT_EQ(g, 20);
+  EXPECT_EQ(b, 0);
+}
+
+TEST(Modulation, PwmRunLengthGroupsPoints) {
+  auto f = green_points(20);
+  modulate_frame(f, pwm(0.5, 5));
+  EXPECT_EQ(green_pattern(f), "#####.....#####.....");
+}
+
+TEST(Modulation, BlankPointsAreSkippedAndUnchanged) {
+  auto f = green_points(6);
+  f[1].blank = true;
+  f[1].color = {1, 2, 3};
+  modulate_frame(f, pwm(0.5));
+  EXPECT_EQ(green_pattern(f), "#b.#.#");
+  EXPECT_EQ(f[1].color.b, 3);
+}
+
+TEST(Modulation, AnalogScalesAndOutOfRangeIsClamped) {
+  auto f = green_points(3);
+  modulate_frame(f, {ColorModulation::Analog, 1.0, 1});
+  EXPECT_EQ(f[0].color.g, 255);
+  modulate_frame(f, {ColorModulation::Analog, 0.5, 1});
+  EXPECT_EQ(f[0].color.g, 128);
+  modulate_frame(f, pwm(std::nan("")));
+  EXPECT_EQ(green_pattern(f), "...");
+}
+
+static std::vector<LaserPoint> raw_line(std::size_t lit) {
+  std::vector<LaserPoint> points{{-0.5, 0, {}, true}};
+  for (std::size_t i = 0; i < lit; ++i)
+    points.push_back({-0.5 + static_cast<double>(i) / lit, 0, {0, 255, 0}, false});
+  points.push_back({0.5, 0, {}, true});
+  return points;
+}
+
+TEST(Modulation, ProjectorDefaultLeavesColorsUnchanged) {
+  auto backend = std::make_shared<TestBackend>();
+  Projector projector(backend);
+  std::vector<LaserPoint> points{{-0.5, 0, {}, true}, {0, 0, {0, 128, 0}, false},
+                                 {0.5, 0, {}, true}};
+  ASSERT_TRUE(projector.show_raw_frame(points));
+  EXPECT_EQ(backend->frame[1].color.g, 128);
+}
+
+TEST(Modulation, ProjectorAppliesPwmToSentFrameAndResends) {
+  auto backend = std::make_shared<TestBackend>();
+  Projector projector(backend);
+  projector.set_modulation(pwm(0.25));
+  ASSERT_TRUE(projector.show_raw_frame(raw_line(100)));
+  auto lit = [&] {
+    int on = 0;
+    for (const auto& p : backend->frame) {
+      EXPECT_TRUE(p.color.g == 0 || p.color.g == 255);
+      on += !p.blank && p.color.g == 255;
+    }
+    return on;
+  };
+  EXPECT_EQ(lit(), 25);
+  EXPECT_EQ(projector.last_frame()[1].color.g, 255);  // stored un-modulated
+  projector.set_modulation(pwm(0.1));
+  ASSERT_TRUE(projector.resend(20000.0));
+  EXPECT_EQ(lit(), 10);
+  projector.blackout();
+  EXPECT_FALSE(projector.resend(20000.0));
+}
+
+TEST(Modulation, ProjectorAppliesPwmToPaths) {
+  auto backend = std::make_shared<TestBackend>();
+  Projector projector(backend, identity_calibration());
+  projector.set_modulation(pwm(0.5));
+  PathOptions options;
+  options.point_spacing = 0.01;
+  ASSERT_TRUE(projector.show_path({{-0.5, 0, 0}, {0.5, 0, 0}}, options));
+  int lit = 0, unblanked = 0;
+  for (const auto& p : backend->frame) {
+    if (p.blank) continue;
+    ++unblanked;
+    lit += p.color.g == 255;
+    EXPECT_TRUE(p.color.g == 0 || p.color.g == 255);
+  }
+  ASSERT_GT(unblanked, 50);
+  EXPECT_NEAR(static_cast<double>(lit) / unblanked, 0.5, 0.02);
 }

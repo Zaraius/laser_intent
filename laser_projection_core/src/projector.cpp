@@ -416,8 +416,46 @@ bool Projector::show_paths(const std::vector<std::vector<Point3D>>& paths,
   return send_or_blackout(scan_rate);
 }
 
+void modulate_frame(std::vector<LaserPoint>& frame, const Modulation& modulation) {
+  // Clamp to [0, 1]; the comparison form also maps NaN to 0.
+  const double brightness =
+      modulation.brightness >= 0.0 ? std::min(modulation.brightness, 1.0) : 0.0;
+  if (modulation.mode == ColorModulation::Analog) {
+    if (brightness >= 1.0) return;
+    for (auto& point : frame) {
+      for (unsigned char* channel : {&point.color.r, &point.color.g, &point.color.b})
+        *channel = static_cast<unsigned char>(std::lround(*channel * brightness));
+    }
+    return;
+  }
+  const int run_length = std::max(1, modulation.pwm_run_length);
+  double accumulator[3] = {0.5, 0.5, 0.5};  // 0.5 start: 50% gives on, off, on, off
+  bool on[3] = {false, false, false};
+  long lit_index = 0;
+  for (auto& point : frame) {
+    if (point.blank) continue;
+    const bool decide = lit_index++ % run_length == 0;
+    unsigned char* channels[3] = {&point.color.r, &point.color.g, &point.color.b};
+    for (int c = 0; c < 3; ++c) {
+      if (decide) {
+        accumulator[c] += *channels[c] / 255.0 * brightness;
+        on[c] = accumulator[c] >= 1.0 - 1e-9;
+        if (on[c]) accumulator[c] -= 1.0;
+      }
+      *channels[c] = on[c] ? 255 : 0;
+    }
+  }
+}
+
+bool Projector::resend(double scan_rate) {
+  if (last_frame_.empty()) return false;
+  return send_or_blackout(scan_rate);
+}
+
 bool Projector::send_or_blackout(double scan_rate) {
-  if (backend_->send_frame(last_frame_, scan_rate)) return true;
+  auto frame = last_frame_;  // last_frame_ stays un-modulated so it can be re-sent
+  modulate_frame(frame, modulation_);
+  if (backend_->send_frame(frame, scan_rate)) return true;
   // A failed write leaves the DAC playing its previous frame; blank it instead.
   last_frame_.clear();
   backend_->blackout();

@@ -9,7 +9,7 @@ ROS 2 Jazzy: project a Nav2 path onto the floor with a galvo laser (Helios DAC).
 
 - `laser_projection_core`: no ROS. Calibration, frame building, Helios/UDP backends,
   `StreamingBackend` (watchdog), SVG renderer.
-- `laser_projection_ros`: the node (`/plan`, `/laser_color`, `/laser_command`, TF, params).
+- `laser_projection_ros`: the node (`/plan`, `/laser_color`, `/laser_brightness`, `/laser_command`, TF, params).
 
 ## Build and run
 
@@ -51,6 +51,30 @@ no calibration blacks out instead of leaving the previous frame playing. Blackou
 Helios = SDK `Stop()` (firmware blanks colours and centres XY) + shutter closed.
 Frames over 4095 points or scan rates outside [7, 65535] are rejected instead of
 being silently resampled by the SDK.
+
+## Brightness (PWM for on/off laser drivers)
+
+Our laser driver is TTL (on/off): below a low threshold a colour channel is off, above it
+fully on, so values like `color_g:=128` don't dim it. With `color_modulation:=pwm` (the
+default) every lit point is sent at 0 or 255 per channel, and the share of points that are
+on sets the brightness (`channel/255 * brightness`). On-points are spread as evenly as
+possible (0.5 = on, off, on, off). This applies to everything drawn: paths, indicators,
+SVG and raw frames.
+
+```bash
+ros2 launch laser_projection_ros laser_projection.launch.py brightness:=0.5
+ros2 topic pub --once /laser_brightness std_msgs/msg/Float32 "{data: 0.25}"  # live
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `color_modulation` | `pwm` | `pwm` (on/off driver) or `analog` (driver with real dimming) |
+| `brightness` | 1.0 | 0.0 to 1.0; changed live on `/laser_brightness` (`brightness_topic`) |
+| `pwm_run_length` | 1 | switch in runs of N points if the driver can't follow single-point pulses |
+
+At low brightness the lit points are visibly separated (gap ~ `point_spacing / brightness`).
+Brightness doesn't depend on spacing, so a smaller `point_spacing` gives finer dashes at the
+cost of more points per frame. Single-point pulses last `1 / scan_rate` (50 us at 20 kpps).
 
 ## Intent indicators (experimental)
 
